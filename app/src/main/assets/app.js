@@ -1,0 +1,251 @@
+'use strict';
+const $=id=>document.getElementById(id);
+const fmt=n=>'Rp'+Math.round(n).toLocaleString('id-ID');
+const native=window.TopLive;
+let role='viewer', rooms=new Map(), selected=null, connectedRoom=null, viewer=null, connecting=false, retryAfter=0;
+let hostStream=null, guestStream=null, hostId=null, hostRate=1000, hostName='', hosting=false, billHost=0,billApp=0;
+let hostPeers=new Map(), accounts=new Map(), pendingJoin=null, cohost=null;
+let viewerGate='connecting', viewerBalance=10000, viewerRemaining=120000;
+const device=native?native.identity():'browser';
+function send(peer,data){if(native)native.send(peer,JSON.stringify(data));}
+function setStatus(t){$(role==='host'?'hostStatus':'status').textContent=t;}
+function setEmpty(show,title,text){$('empty').hidden=!show;if(title)$('emptyTitle').textContent=title;if(text)$('emptyText').textContent=text;}
+function stopMedia(s){if(s)s.getTracks().forEach(t=>t.stop());}
+function attach(el,stream){el.srcObject=stream;el.hidden=!stream;if(stream)el.play().catch(()=>{});}
+function resetVideos(){attach($('local'),null);attach($('remote'),null);$('local').classList.remove('inset');$('remote').classList.remove('inset');$('liveBadge').hidden=true;}
+function clockText(ms){const s=Math.max(0,Math.ceil(ms/1000));return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');}
+function allowed(p){return p&&p.connected&&(p.kind==='free'||p.kind==='paid')&&p.account&&p.account.remaining>0;}
+function showViewer(){
+ $('balance').textContent=fmt(viewerBalance);
+ $('gate').hidden=viewerGate!=='locked';
+ $('extend').disabled=!viewer||!viewer.connected||viewerBalance<(connectedRoom?.rate||0);
+ $('gateText').textContent=(connectedRoom?.name||'Host')+' — '+fmt(connectedRoom?.rate||0)+'/menit. Saldo '+fmt(viewerBalance)+'. Tidak ada potongan otomatis.';
+ $('timer').textContent=viewerGate==='free'?'Gratis '+clockText(viewerRemaining):viewerGate==='paid'?'Berbayar '+clockText(viewerRemaining):viewerGate==='locked'?'Waktu habis':'';
+ $('join').disabled=!(viewer&&viewer.connected&&(viewerGate==='free'||viewerGate==='paid'))||!!guestStream;
+ $('gift').disabled=!(viewer&&viewer.connected&&(viewerGate==='free'||viewerGate==='paid'))||viewerBalance<500;
+ $('remote').style.visibility=viewerGate==='locked'?'hidden':'visible';
+ $('remote').muted=viewerGate==='locked';
+}
+function showHost(){
+ $('count').textContent=[...hostPeers.values()].filter(p=>p.connected).length;
+ $('hostEarn').textContent=fmt(billHost);$('appEarn').textContent=fmt(billApp);
+ $('hostLabel').textContent=hosting?'Siaran aktif':'Mulai live';
+ $('startHost').disabled=hosting;$('endHost').disabled=!hosting;
+ $('name').disabled=hosting;$('rate').disabled=hosting;
+ $('cohostRequest').hidden=!pendingJoin;
+}
+function displayRooms(){
+ const box=$('rooms');box.replaceChildren();
+ if(role!=='viewer')return;
+ for(const r of rooms.values()){
+  const b=document.createElement('button');b.textContent=r.name+' · '+fmt(r.rate)+'/m';b.onclick=()=>connectRoom(r);box.append(b);
+ }
+}
+function disconnectViewer(){
+ if(viewer){try{viewer.pc.close()}catch(_){}viewer=null;}
+ stopMedia(guestStream);guestStream=null;resetVideos();
+ if(native)native.disconnect();
+ connecting=false;viewerGate='connecting';viewerRemaining=120000;$('gate').hidden=true;showViewer();
+}
+function connectRoom(r){
+ if(!native||role!=='viewer')return;
+ disconnectViewer();selected=r.id;connectedRoom=r;connecting=true;retryAfter=Date.now()+5000;
+ $('hostName').textContent=r.name;$('price').textContent=fmt(r.rate)+'/menit';setEmpty(true,'Menghubungkan','Menyiapkan video dari '+r.name);setStatus('Menghubungkan ke '+r.address+':'+r.port+'...');
+ native.connect(r.address,r.port);
+}
+function nextRoom(){
+ const all=[...rooms.values()];if(!all.length){disconnectViewer();connectedRoom=null;selected=null;$('hostName').textContent='Belum ada host';$('price').textContent='Menunggu live';setEmpty(true,'Mencari host live','Hubungkan kedua HP ke Wi-Fi atau hotspot yang sama.');setStatus('Belum ada siaran lain.');return;}
+ const i=all.findIndex(r=>r.id===selected);if(all.length===1&&i===0){disconnectViewer();selected=null;connectedRoom=null;retryAfter=Date.now()+10000;setEmpty(true,'Menunggu host lain','Belum ada host lain di jaringan. Pilih kartu jika ingin kembali.');$('hostName').textContent='Menunggu host lain';setStatus('Geser atau pilih host jika sudah tersedia.');return;}
+ connectRoom(all[(i+1)%all.length]);
+}
+function startPeer(id,hostSide){
+ const pc=new RTCPeerConnection({iceServers:[]});
+ const p={id,pc,hostSide,queue:Promise.resolve(),candidates:[],remoteSet:false,connected:false,hello:false,account:null,kind:'connecting',lastTick:performance.now(),senders:[]};
+ pc.onicecandidate=e=>{if(e.candidate)send(id,{type:'ice',candidate:e.candidate.toJSON()});};
+ pc.onconnectionstatechange=()=>{
+  const state=pc.connectionState;
+  if(state==='connected'){
+   p.connected=true;p.lastTick=performance.now();
+   if(hostSide){if(p.account)updateHostState(p);showHost();}
+   else{connecting=false;$('liveBadge').hidden=false;setStatus('Video terhubung. Jika audio belum terdengar, ketuk video.');showViewer();}
+  } else if(state==='failed'||state==='closed'||state==='disconnected'){
+   p.connected=false;
+   if(state==='failed'){setStatus('Koneksi video gagal. Pastikan kedua HP pada jaringan yang sama.');if(hostSide)native.kick(id);else{disconnectViewer();retryAfter=Date.now()+5000;setEmpty(true,'Koneksi gagal','Coba jaringan lain atau alamat host manual.');}}
+  }
+ };
+ pc.ontrack=e=>{
+  const stream=e.streams[0]||new MediaStream([e.track]);
+  if(hostSide){p.remoteStream=stream;if(cohost===id&&allowed(p)){attach($('remote'),stream);$('remote').classList.add('inset');}}
+  else{attach($('remote'),stream);setEmpty(false);$('liveBadge').hidden=false;}
+ };
+ return p;
+}
+function serial(p,fn){p.queue=p.queue.then(fn).catch(e=>{setStatus('Koneksi WebRTC: '+(e.message||e));});return p.queue;}
+async function setRemote(p,desc){
+ await p.pc.setRemoteDescription(desc);p.remoteSet=true;
+ for(const c of p.candidates.splice(0))try{await p.pc.addIceCandidate(c)}catch(_){}
+}
+async function makeOffer(p){const offer=await p.pc.createOffer();await p.pc.setLocalDescription(offer);send(p.id,{type:'offer',sdp:p.pc.localDescription.toJSON()});}
+async function receiveRtc(p,msg){
+ if(msg.type==='ice'){if(p.remoteSet)try{await p.pc.addIceCandidate(msg.candidate)}catch(_){}else p.candidates.push(msg.candidate);}
+ if(msg.type==='offer'){await setRemote(p,msg.sdp);const answer=await p.pc.createAnswer();await p.pc.setLocalDescription(answer);send(p.id,{type:'answer',sdp:p.pc.localDescription.toJSON()});}
+ if(msg.type==='answer')await setRemote(p,msg.sdp);
+}
+function getAccount(id){
+ if(!accounts.has(id))accounts.set(id,{balance:10000,free:120000,remaining:120000,paid:false});
+ return accounts.get(id);
+}
+function copyState(p){send(p.id,{type:'state',mode:p.kind,remaining:p.account?.remaining||0,balance:p.account?.balance||0,rate:hostRate,name:hostName});}
+function setSending(p,on){
+ for(const s of p.senders){const track=on?hostStream?.getTracks().find(t=>t.kind===s.kind):null;s.sender.replaceTrack(track||null).catch(()=>{});}
+}
+function closeCohost(p){
+ if(cohost===p.id){cohost=null;attach($('remote'),null);$('remote').classList.remove('inset');send(p.id,{type:'cohostEnd'});}
+ if(pendingJoin===p){pendingJoin=null;send(p.id,{type:'cohostRejected'});}
+}
+function updateHostState(p){
+ if(!p.account)return;
+ if(p.account.remaining<=0){p.account.remaining=0;p.kind='locked';setSending(p,false);closeCohost(p);}
+ else {p.kind=p.account.paid?'paid':'free';setSending(p,true);}
+ copyState(p);showHost();
+}
+function charge(p,n){if(!p.account||p.account.balance<n)return false;p.account.balance-=n;const hostPart=Math.round(n*.7);billHost+=hostPart;billApp+=n-hostPart;return true;}
+async function hello(p,m){
+ if(p.hello||!hosting)return;
+ const id=String(m.device||'').slice(0,80);
+ if(!/^[a-zA-Z0-9-]{8,80}$/.test(id)||[...hostPeers.values()].some(other=>other!==p&&other.accountId===id)){native.kick(p.id);return;}
+ p.hello=true;p.accountId=id;p.account=getAccount(id);
+ p.account.remaining=p.account.free;p.account.paid=false;
+ p.kind=p.account.remaining>0?'free':'locked';
+ for(const kind of ['video','audio']){
+  const track=hostStream.getTracks().find(t=>t.kind===kind);
+  if(track){const trans=p.pc.addTransceiver(track,{direction:'sendrecv',streams:[hostStream]});p.senders.push({kind,sender:trans.sender});if(p.kind==='locked')await trans.sender.replaceTrack(null);}
+ }
+ send(p.id,{type:'roomInfo',name:hostName,rate:hostRate,id:hostId});copyState(p);await makeOffer(p);
+}
+async function hostSignal(p,m){
+ if(m.type==='hello'){await hello(p,m);return;}
+ if(!p.hello)return;
+ if(['ice','offer','answer'].includes(m.type)){
+  if(m.type==='offer'&&(cohost!==p.id||!allowed(p)))return;
+  await receiveRtc(p,m);return;
+ }
+ if(m.type==='extend'&&p.connected&&p.kind==='locked'&&charge(p,hostRate)){
+  p.account.paid=true;p.account.remaining=60000;p.lastTick=performance.now();updateHostState(p);
+ }
+ if(m.type==='topup'&&p.account.balance<=1000000){p.account.balance+=10000;copyState(p);}
+ if(m.type==='gift'&&allowed(p)&&charge(p,500)){copyState(p);setStatus('Gift demo Rp500 diterima.');showHost();}
+ if(m.type==='cohostAsk'){
+  if(allowed(p)&&!cohost&&!pendingJoin){pendingJoin=p;showHost();}
+  else send(p.id,{type:'cohostRejected'});
+ }
+ if(m.type==='cohostEnd')closeCohost(p);
+}
+async function joinCohost(){
+ if(!viewer||viewerGate==='locked')return;
+ try{
+  guestStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:480},height:{ideal:640}},audio:true});
+  if(!viewer||viewerGate==='locked'){stopMedia(guestStream);guestStream=null;return;}
+  attach($('local'),guestStream);$('local').classList.add('inset');
+  for(const tr of viewer.pc.getTransceivers()){
+   const track=guestStream.getTracks().find(t=>t.kind===tr.receiver.track.kind);
+   if(track){await tr.sender.replaceTrack(track);tr.direction='sendrecv';}
+  }
+  await makeOffer(viewer);setStatus('Kamera dan mikrofon Anda aktif sebagai co-host.');showViewer();
+ }catch(e){stopMedia(guestStream);guestStream=null;attach($('local'),null);if(viewer)send('host',{type:'cohostEnd'});setStatus('Izin kamera/mikrofon atau video gagal: '+e.message);}
+}
+async function viewerSignal(p,m){
+ if(m.type==='roomInfo'){connectedRoom={...connectedRoom,name:m.name,rate:m.rate,id:m.id};selected=m.id;$('hostName').textContent=m.name;$('price').textContent=fmt(m.rate)+'/menit';showViewer();}
+ if(m.type==='state'){
+  viewerGate=m.mode;viewerBalance=m.balance;viewerRemaining=m.remaining;
+  if(viewerGate==='locked'){stopMedia(guestStream);guestStream=null;attach($('local'),null);setStatus('Durasi habis. Setujui pembayaran demo untuk lanjut.');}
+  showViewer();
+ }
+ if(m.type==='cohostAccepted')await joinCohost();
+ if(m.type==='cohostRejected'){setStatus('Host belum menyetujui permintaan gabung.');}
+ if(m.type==='cohostEnd'){stopMedia(guestStream);guestStream=null;attach($('local'),null);setStatus('Sesi co-host selesai.');showViewer();}
+ if(['ice','offer','answer'].includes(m.type))await receiveRtc(p,m);
+}
+function hostDrop(id){
+ const p=hostPeers.get(id);if(!p)return;
+ if(p.account&&!p.account.paid)p.account.free=p.account.remaining;
+ closeCohost(p);try{p.pc.close()}catch(_){}hostPeers.delete(id);showHost();
+}
+window.onNativeEvent=raw=>{
+ let e;try{e=JSON.parse(raw)}catch(_){return;}
+ if(e.type==='room'){
+  const r=e.room;r.seen=Date.now();rooms.set(r.id,r);displayRooms();
+  if(role==='viewer'&&!viewer&&!connecting&&!selected&&Date.now()>retryAfter)connectRoom(r);
+ }
+ if(e.type==='hostReady'&&role==='host'){
+  hostId=e.id;hosting=true;$('hostAddress').textContent='Alamat host: '+(e.address||'Tidak ditemukan; sambungkan Wi-Fi/hotspot.');$('liveBadge').hidden=false;setStatus('Siaran aktif. HP penonton dapat menemukan room otomatis.');showHost();
+ }
+ if(e.type==='connected'){
+  if(e.incoming&&role==='host'&&hosting){hostPeers.set(e.peer,startPeer(e.peer,true));showHost();}
+  else if(!e.incoming&&role==='viewer'){viewer=startPeer('host',false);send('host',{type:'hello',device});}
+  else if(native)native.kick(e.peer);
+ }
+ if(e.type==='signal'){
+  const p=role==='host'?hostPeers.get(e.peer):viewer;if(!p)return;
+  serial(p,()=>role==='host'?hostSignal(p,e.data):viewerSignal(p,e.data));
+ }
+ if(e.type==='disconnected'){
+  if(role==='host')hostDrop(e.peer);
+  else if(e.peer==='host'&&viewer){try{viewer.pc.close()}catch(_){}viewer=null;connecting=false;stopMedia(guestStream);guestStream=null;resetVideos();viewerGate='connecting';retryAfter=Date.now()+3000;selected=null;connectedRoom=null;setEmpty(true,'Host berhenti','Mencari siaran lain...');setStatus('Koneksi ke host terputus.');showViewer();}
+ }
+ if(e.type==='error'){connecting=false;selected=null;retryAfter=Date.now()+5000;setStatus(e.message);}
+};
+async function startHost(){
+ if(!native||hosting||hostStream)return;
+ const rate=Number($('rate').value),name=$('name').value.trim();if(!name||!Number.isInteger(rate)||rate<100||rate>100000){setStatus('Masukkan nama dan tarif Rp100–Rp100.000.');return;}
+ $('startHost').disabled=true;
+ try{
+  hostStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:480},height:{ideal:640}},audio:true});
+  if(role!=='host'){stopMedia(hostStream);hostStream=null;return;}
+  hostName=name;hostRate=rate;accounts.clear();billHost=billApp=0;attach($('local'),hostStream);$('local').classList.remove('inset');setEmpty(false);native.host(name,rate);
+ }catch(e){stopMedia(hostStream);hostStream=null;setStatus('Kamera atau mikrofon tidak tersedia: '+e.message);showHost();}
+}
+function endHost(){
+ if(native)native.stopRoom();
+ for(const id of [...hostPeers.keys()])hostDrop(id);
+ stopMedia(hostStream);hostStream=null;hosting=false;hostId=null;pendingJoin=null;cohost=null;accounts.clear();resetVideos();$('hostAddress').textContent='';setEmpty(true,'Siap untuk live','Tekan Mulai siaran untuk mengaktifkan kamera dan mikrofon.');setStatus('Room ditutup.');showHost();
+}
+function switchRole(){
+ if(role==='viewer'){disconnectViewer();role='host';$('switchMode').textContent='Jadi penonton';$('viewerPanel').hidden=true;$('hostPanel').hidden=false;setEmpty(true,'Siap untuk live','Tekan Mulai siaran untuk mengaktifkan kamera dan mikrofon.');$('timer').textContent='';showHost();}
+ else{endHost();role='viewer';$('switchMode').textContent='Jadi host';$('viewerPanel').hidden=false;$('hostPanel').hidden=true;selected=null;connectedRoom=null;retryAfter=0;setEmpty(true,'Mencari host live','Hubungkan kedua HP ke Wi-Fi atau hotspot yang sama.');showViewer();displayRooms();const r=[...rooms.values()][0];if(r)connectRoom(r);}
+}
+$('switchMode').onclick=switchRole;$('startHost').onclick=startHost;$('endHost').onclick=endHost;
+$('next').onclick=nextRoom;$('skip').onclick=nextRoom;
+$('manualConnect').onclick=()=>{const m=$('manual').value.trim().match(/^([0-9.]+):(\d+)$/);if(!m){setStatus('Masukkan IP:port yang tampil di HP host.');return;}connectRoom({id:'manual',name:'Host lokal',address:m[1],port:Number(m[2]),rate:0});};
+$('extend').onclick=()=>{if(viewer&&viewer.connected&&viewerGate==='locked')send('host',{type:'extend'});};
+$('topup').onclick=()=>{if(viewer)send('host',{type:'topup'});};
+$('gift').onclick=()=>{if(viewer&&viewerGate!=='locked')send('host',{type:'gift'});};
+$('join').onclick=()=>{if(viewer){send('host',{type:'cohostAsk'});setStatus('Permintaan dikirim. Tunggu persetujuan host.');}};
+$('approve').onclick=()=>{if(pendingJoin&&allowed(pendingJoin)){cohost=pendingJoin.id;send(cohost,{type:'cohostAccepted'});}pendingJoin=null;showHost();};
+$('reject').onclick=()=>{if(pendingJoin)send(pendingJoin.id,{type:'cohostRejected'});pendingJoin=null;showHost();};
+$('remote').onclick=()=>{$('remote').muted=viewerGate==='locked';$('remote').play().catch(()=>{});};
+let touchY=null;$('stage').addEventListener('touchstart',e=>{touchY=e.touches[0].clientY},{passive:true});
+$('stage').addEventListener('touchend',e=>{if(role==='viewer'&&touchY!==null&&touchY-e.changedTouches[0].clientY>70&&viewerGate!=='locked')nextRoom();touchY=null},{passive:true});
+let lastState=0;
+setInterval(()=>{
+ const now=performance.now();
+ if(role==='host'&&hosting){
+  for(const p of hostPeers.values()){
+   if(!p.account||!p.connected||p.kind==='locked'){p.lastTick=now;continue;}
+   const elapsed=Math.max(0,now-p.lastTick);p.lastTick=now;p.account.remaining=Math.max(0,p.account.remaining-elapsed);
+   if(!p.account.paid)p.account.free=p.account.remaining;
+   if(p.account.remaining===0)updateHostState(p);
+  }
+  if(now-lastState>=1000){lastState=now;for(const p of hostPeers.values())if(p.hello)copyState(p);}
+ }
+},250);
+setInterval(()=>{
+ if(role==='viewer'){
+  for(const [id,r] of rooms)if(Date.now()-r.seen>7500)rooms.delete(id);
+  displayRooms();if(viewer)send('host',{type:'ping'});
+  else if(!connecting&&!selected&&Date.now()>retryAfter&&rooms.size)connectRoom([...rooms.values()][0]);
+ }
+},2500);
+window.onBackground=()=>{if(role==='host')endHost();else{disconnectViewer();selected=null;connectedRoom=null;setEmpty(true,'Siaran dijeda','Kembali ke aplikasi untuk menemukan host.');}rooms.clear();};
+if(!native){setStatus('Jalankan aplikasi APK untuk menguji jaringan.');}
+showViewer();
