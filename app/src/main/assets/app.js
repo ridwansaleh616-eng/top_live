@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const fmt=n=>'Rp'+Math.round(n).toLocaleString('id-ID');
-const native=window.TopLive;
+const native=window.CloudLive;
 let role='viewer', rooms=new Map(), selected=null, connectedRoom=null, viewer=null, connecting=false, retryAfter=0;
 let hostStream=null, guestStream=null, hostId=null, hostRate=1000, hostName='', hosting=false, billHost=0,billApp=0;
 let hostPeers=new Map(), accounts=new Map(), pendingJoin=null, cohost=null;
@@ -50,16 +50,16 @@ function disconnectViewer(){
 function connectRoom(r){
  if(!native||role!=='viewer')return;
  disconnectViewer();selected=r.id;connectedRoom=r;connecting=true;retryAfter=Date.now()+5000;
- $('hostName').textContent=r.name;$('price').textContent=fmt(r.rate)+'/menit';setEmpty(true,'Menghubungkan','Menyiapkan video dari '+r.name);setStatus('Menghubungkan ke '+r.address+':'+r.port+'...');
- native.connect(r.address,r.port);
+ $('hostName').textContent=r.name;$('price').textContent=fmt(r.rate)+'/menit';setEmpty(true,'Menghubungkan','Menyiapkan video dari '+r.name);setStatus('Menghubungkan melalui internet…');
+ native.connectRoom(r.id);
 }
 function nextRoom(){
- const all=[...rooms.values()];if(!all.length){disconnectViewer();connectedRoom=null;selected=null;$('hostName').textContent='Belum ada host';$('price').textContent='Menunggu live';setEmpty(true,'Mencari host live','Hubungkan kedua HP ke Wi-Fi atau hotspot yang sama.');setStatus('Belum ada siaran lain.');return;}
+ const all=[...rooms.values()];if(!all.length){disconnectViewer();connectedRoom=null;selected=null;$('hostName').textContent='Belum ada host';$('price').textContent='Menunggu live';setEmpty(true,'Mencari host live','Host dapat ditemukan dari jaringan internet berbeda.');setStatus('Belum ada siaran lain.');return;}
  const i=all.findIndex(r=>r.id===selected);if(all.length===1&&i===0){disconnectViewer();selected=null;connectedRoom=null;retryAfter=Date.now()+10000;setEmpty(true,'Menunggu host lain','Belum ada host lain di jaringan. Pilih kartu jika ingin kembali.');$('hostName').textContent='Menunggu host lain';setStatus('Geser atau pilih host jika sudah tersedia.');return;}
  connectRoom(all[(i+1)%all.length]);
 }
 function startPeer(id,hostSide){
- const pc=new RTCPeerConnection({iceServers:[]});
+ const pc=new RTCPeerConnection({iceServers:[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']}]});
  const p={id,pc,hostSide,queue:Promise.resolve(),candidates:[],remoteSet:false,connected:false,hello:false,account:null,kind:'connecting',lastTick:performance.now(),senders:[],remoteStream:new MediaStream()};
  pc.onicecandidate=e=>{if(e.candidate)send(id,{type:'ice',candidate:e.candidate.toJSON()});};
  pc.onconnectionstatechange=()=>{
@@ -70,7 +70,7 @@ function startPeer(id,hostSide){
    else{connecting=false;$('liveBadge').hidden=false;setStatus('Video terhubung. Jika audio belum terdengar, ketuk video.');showViewer();}
   } else if(state==='failed'||state==='closed'||state==='disconnected'){
    p.connected=false;
-   if(state==='failed'){setStatus('Koneksi video gagal. Pastikan kedua HP pada jaringan yang sama.');if(hostSide)native.kick(id);else{disconnectViewer();retryAfter=Date.now()+5000;setEmpty(true,'Koneksi gagal','Coba jaringan lain atau alamat host manual.');}}
+   if(state==='failed'){setStatus('Koneksi video gagal. Koneksi langsung gagal; sebagian jaringan memerlukan relay TURN.');if(hostSide)native.kick(id);else{disconnectViewer();retryAfter=Date.now()+5000;setEmpty(true,'Koneksi gagal','Coba Wi-Fi atau jaringan lain. Relay TURN belum aktif.');}}
   }
  };
  pc.ontrack=e=>{
@@ -178,7 +178,7 @@ window.onNativeEvent=raw=>{
   if(role==='viewer'&&!viewer&&!connecting&&!selected&&Date.now()>retryAfter)connectRoom(r);
  }
  if(e.type==='hostReady'&&role==='host'){
-  hostId=e.id;hosting=true;$('hostAddress').textContent='Alamat host: '+(e.address||'Tidak ditemukan; sambungkan Wi-Fi/hotspot.');$('liveBadge').hidden=false;setStatus('Siaran aktif. HP penonton dapat menemukan room otomatis.');showHost();
+  hostId=e.id;hosting=true;$('hostAddress').textContent='Koneksi: '+(e.address||'Internet');$('liveBadge').hidden=false;setStatus('Siaran aktif. Penonton dapat menemukan room melalui internet.');showHost();
  }
  if(e.type==='connected'){
   if(e.incoming&&role==='host'&&hosting){hostPeers.set(e.peer,startPeer(e.peer,true));showHost();}
@@ -212,11 +212,11 @@ function endHost(){
 }
 function switchRole(){
  if(role==='viewer'){disconnectViewer();role='host';$('switchMode').textContent='Jadi penonton';$('viewerPanel').hidden=true;$('hostPanel').hidden=false;setEmpty(true,'Siap untuk live','Tekan Mulai siaran untuk mengaktifkan kamera dan mikrofon.');$('timer').textContent='';showHost();}
- else{endHost();role='viewer';$('switchMode').textContent='Jadi host';$('viewerPanel').hidden=false;$('hostPanel').hidden=true;selected=null;connectedRoom=null;retryAfter=0;setEmpty(true,'Mencari host live','Hubungkan kedua HP ke Wi-Fi atau hotspot yang sama.');showViewer();displayRooms();const r=[...rooms.values()][0];if(r)connectRoom(r);}
+ else{endHost();role='viewer';$('switchMode').textContent='Jadi host';$('viewerPanel').hidden=false;$('hostPanel').hidden=true;selected=null;connectedRoom=null;retryAfter=0;setEmpty(true,'Mencari host live','Host dapat ditemukan dari jaringan internet berbeda.');showViewer();displayRooms();const r=[...rooms.values()][0];if(r)connectRoom(r);}
 }
 $('switchMode').onclick=switchRole;$('startHost').onclick=startHost;$('endHost').onclick=endHost;
 $('next').onclick=nextRoom;$('skip').onclick=nextRoom;
-$('manualConnect').onclick=()=>{const m=$('manual').value.trim().match(/^([0-9.]+):(\d+)$/);if(!m){setStatus('Masukkan IP:port yang tampil di HP host.');return;}connectRoom({id:'manual',name:'Host lokal',address:m[1],port:Number(m[2]),rate:0});};
+
 $('extend').onclick=()=>{if(viewer&&viewer.connected&&viewerGate==='locked')send('host',{type:'extend'});};
 $('topup').onclick=()=>{if(viewer)send('host',{type:'topup'});};
 $('gift').onclick=()=>{if(viewer&&viewerGate!=='locked')send('host',{type:'gift'});};
@@ -246,6 +246,8 @@ setInterval(()=>{
   else if(!connecting&&!selected&&Date.now()>retryAfter&&rooms.size)connectRoom([...rooms.values()][0]);
  }
 },2500);
-window.onBackground=()=>{if(role==='host')endHost();else{disconnectViewer();selected=null;connectedRoom=null;setEmpty(true,'Siaran dijeda','Kembali ke aplikasi untuk menemukan host.');}rooms.clear();};
+window.onBackground=()=>{if(role==='host')endHost();else{disconnectViewer();selected=null;connectedRoom=null;setEmpty(true,'Siaran dijeda','Kembali ke aplikasi untuk menemukan host.');}rooms.clear();native?.pause();};
+window.onForeground=()=>native?.resume();
+window.onHostFailure=()=>{stopMedia(hostStream);hostStream=null;hosting=false;resetVideos();setEmpty(true,'Gagal memulai live','Periksa koneksi internet dan coba lagi.');showHost();};
 if(!native){setStatus('Jalankan aplikasi APK untuk menguji jaringan.');}
 showViewer();

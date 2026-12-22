@@ -16,7 +16,6 @@ import java.util.*;
 public class MainActivity extends Activity {
     static final String ORIGIN="https://toplive.local";
     private WebView web;
-    private LanBridge lan;
     private PermissionRequest pending;
     private static final int MEDIA_CODE=51;
 
@@ -35,10 +34,6 @@ public class MainActivity extends Activity {
             });
             web.requestApplyInsets();
         }
-        lan=new LanBridge(this, event -> runOnUiThread(()->{
-            if(web!=null) web.evaluateJavascript("window.onNativeEvent && window.onNativeEvent("+org.json.JSONObject.quote(event.toString())+")",null);
-        }));
-        web.addJavascriptInterface(lan,"TopLive");
         WebSettings settings=web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -54,7 +49,7 @@ public class MainActivity extends Activity {
                 Uri u=req.getUrl();
                 if(trusted(u)){
                     String path=u.getPath();
-                    if("/".equals(path)||"/index.html".equals(path)||"/app.js".equals(path)||"/app.css".equals(path)){
+                    if("/".equals(path)||"/index.html".equals(path)||"/app.js".equals(path)||"/app.css".equals(path)||"/cloud.js".equals(path)){
                         try {
                             String file="/".equals(path)?"index.html":path.substring(1);
                             String mime=file.endsWith(".js")?"application/javascript":file.endsWith(".css")?"text/css":"text/html";
@@ -62,6 +57,8 @@ public class MainActivity extends Activity {
                         } catch(IOException ignored){}
                     }
                 }
+                if("https".equals(u.getScheme())&&"br-wispy-grass-bijdsp0n-toplive.compute.c-5.ap-southeast-1.aws.neon.tech".equals(u.getHost())
+                    &&(u.getPort()==-1||u.getPort()==443)&&("/".equals(u.getPath())||"/health".equals(u.getPath())))return null;
                 return new WebResourceResponse("text/plain","UTF-8",403,"Blocked",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
             }
         });
@@ -97,14 +94,12 @@ public class MainActivity extends Activity {
     @Override protected void onStop(){
         super.onStop();
         if(web!=null)web.evaluateJavascript("window.onBackground && window.onBackground()",null);
-        if(lan!=null)lan.stopAll();
     }
     @Override protected void onStart(){
-        super.onStart();if(lan!=null)lan.startDiscovery();
+        super.onStart();if(web!=null)web.evaluateJavascript("window.onForeground && window.onForeground()",null);
     }
     @Override protected void onDestroy(){
-        if(lan!=null)lan.shutdown();
-        if(web!=null){web.removeJavascriptInterface("TopLive");web.destroy();web=null;}
+        if(web!=null){web.destroy();web=null;}
         super.onDestroy();
     }
 }

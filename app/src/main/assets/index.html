@@ -2,10 +2,11 @@
 <html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>TOP LIVE</title><link rel="stylesheet" href="/app.css"></head>
 <body>
 <main>
-<header><b>TOP<span>LIVE</span></b><div class="tools"><span id="netTag">Uji Wi-Fi</span><button id="switchMode">Jadi host</button></div></header>
+<div id="accessPanel" hidden><div class="sheet"><h1>TOP <span style="color:#ff3d87">LIVE</span></h1><h2>Akses uji internet</h2><p id="accessMessage">Masukkan kode dari pemilik aplikasi.</p><label>Kode pengujian<input id="accessCode" type="text" autocomplete="off" autocapitalize="characters" placeholder="TL-..."></label><button id="accessButton">Hubungkan</button><small>Pengujian tertutup. Saldo dan transaksi hanya simulasi.</small></div></div>
+<header><b>TOP<span>LIVE</span></b><div class="tools"><span id="netTag">Internet · Uji</span><button id="switchMode">Jadi host</button></div></header>
 <section id="stage">
  <video id="remote" autoplay playsinline></video><video id="local" autoplay playsinline muted hidden></video>
- <div id="empty"><div class="signal">◉</div><h1 id="emptyTitle">Mencari host live</h1><p id="emptyText">Hubungkan kedua HP ke Wi-Fi atau hotspot yang sama.</p></div>
+ <div id="empty"><div class="signal">◉</div><h1 id="emptyTitle">Mencari host live</h1><p id="emptyText">Mencari room aktif melalui internet.</p></div>
  <div class="over"><span id="liveBadge" hidden>● LIVE</span><span id="timer"></span></div>
  <div id="gate" hidden><div class="sheet"><h2>Perpanjang live?</h2><p id="gateText"></p><button id="extend">Setujui 1 menit</button><button id="topup">Tambah saldo demo Rp10.000</button><button id="skip" class="secondary">Pindah host</button></div></div>
  <div id="cohostRequest" hidden><div class="sheet"><h2>Permintaan gabung layar</h2><p>Penonton ingin menampilkan kamera dan mikrofon.</p><button id="approve">Izinkan gabung</button><button id="reject" class="secondary">Tolak</button></div></div>
@@ -13,8 +14,8 @@
 <section class="panel" id="viewerPanel">
  <div class="row"><div><h2 id="hostName">Belum ada host</h2><small id="price">Menunggu live</small></div><div class="wallet"><small>Saldo demo</small><strong id="balance">Rp10.000</strong></div></div>
  <div class="row actions"><button id="next">Host berikutnya ↑</button><button id="join" class="secondary" disabled>Gabung layar</button><button id="gift" class="secondary" disabled>Gift Rp500</button></div>
- <p id="status" role="status">Mencari siaran pada jaringan lokal...</p>
- <details><summary>Hubungkan dengan alamat host</summary><div class="row manual"><input id="manual" placeholder="192.168.1.10:12345"><button id="manualConnect">Hubungkan</button></div></details>
+ <p id="status" role="status">Mencari host melalui server TOP LIVE...</p>
+ <button id="changeAccess" class="secondary">Ganti kode uji</button>
  <div id="rooms"></div>
 </section>
 <section class="panel" id="hostPanel" hidden>
@@ -23,5 +24,5 @@
  <p id="hostStatus" role="status">Kamera dan mikrofon hanya aktif setelah Anda menekan Mulai siaran.</p><small id="hostAddress"></small>
  <div class="row"><div>Penonton <strong id="count">0</strong></div><div>Host 70% <strong id="hostEarn">Rp0</strong></div><div>Platform 30% <strong id="appEarn">Rp0</strong></div></div>
 </section>
-<footer>Uji lokal • Saldo dan gift bukan uang asli. Gunakan jaringan tepercaya dan hanya dengan persetujuan semua pihak.</footer>
-</main><script src="/app.js"></script></body></html>
+<footer>Uji internet privat • Saldo dan gift bukan uang asli. Koneksi langsung dapat gagal tanpa TURN. Kamera dan mikrofon membutuhkan izin.</footer>
+</main><script src="/cloud.js"></script><script src="/app.js"></script></body></html>
