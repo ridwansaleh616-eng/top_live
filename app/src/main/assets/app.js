@@ -60,7 +60,7 @@ function nextRoom(){
 }
 function startPeer(id,hostSide){
  const pc=new RTCPeerConnection({iceServers:[]});
- const p={id,pc,hostSide,queue:Promise.resolve(),candidates:[],remoteSet:false,connected:false,hello:false,account:null,kind:'connecting',lastTick:performance.now(),senders:[]};
+ const p={id,pc,hostSide,queue:Promise.resolve(),candidates:[],remoteSet:false,connected:false,hello:false,account:null,kind:'connecting',lastTick:performance.now(),senders:[],remoteStream:new MediaStream()};
  pc.onicecandidate=e=>{if(e.candidate)send(id,{type:'ice',candidate:e.candidate.toJSON()});};
  pc.onconnectionstatechange=()=>{
   const state=pc.connectionState;
@@ -74,8 +74,8 @@ function startPeer(id,hostSide){
   }
  };
  pc.ontrack=e=>{
-  const stream=e.streams[0]||new MediaStream([e.track]);
-  if(hostSide){p.remoteStream=stream;if(cohost===id&&allowed(p)){attach($('remote'),stream);$('remote').classList.add('inset');}}
+  const stream=p.remoteStream;if(!stream.getTracks().some(t=>t.id===e.track.id))stream.addTrack(e.track);
+  if(hostSide){if(cohost===id&&allowed(p)){attach($('remote'),stream);$('remote').classList.add('inset');}}
   else{attach($('remote'),stream);setEmpty(false);$('liveBadge').hidden=false;}
  };
  return p;
