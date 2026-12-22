@@ -6,7 +6,7 @@ let role='viewer', rooms=new Map(), selected=null, connectedRoom=null, viewer=nu
 let hostStream=null, guestStream=null, hostId=null, hostRate=1000, hostName='', hosting=false, billHost=0,billApp=0;
 let hostPeers=new Map(), accounts=new Map(), pendingJoin=null, cohost=null;
 let viewerGate='connecting', viewerBalance=10000, viewerRemaining=120000;
-const device=native?native.identity():'browser';
+
 function send(peer,data){if(native)native.send(peer,JSON.stringify(data));}
 function setStatus(t){$(role==='host'?'hostStatus':'status').textContent=t;}
 function setEmpty(show,title,text){$('empty').hidden=!show;if(title)$('emptyTitle').textContent=title;if(text)$('emptyText').textContent=text;}
@@ -50,12 +50,12 @@ function disconnectViewer(){
 function connectRoom(r){
  if(!native||role!=='viewer')return;
  disconnectViewer();selected=r.id;connectedRoom=r;connecting=true;retryAfter=Date.now()+5000;
- $('hostName').textContent=r.name;$('price').textContent=fmt(r.rate)+'/menit';setEmpty(true,'Menghubungkan','Menyiapkan video dari '+r.name);setStatus('Menghubungkan melalui internet…');
+ $('hostName').textContent=r.name;$('hostBio').textContent=r.bio||'';$('price').textContent=fmt(r.rate)+'/menit';setEmpty(true,'Menghubungkan','Menyiapkan video dari '+r.name);setStatus('Menghubungkan melalui internet…');
  native.connectRoom(r.id);
 }
 function nextRoom(){
- const all=[...rooms.values()];if(!all.length){disconnectViewer();connectedRoom=null;selected=null;$('hostName').textContent='Belum ada host';$('price').textContent='Menunggu live';setEmpty(true,'Mencari host live','Host dapat ditemukan dari jaringan internet berbeda.');setStatus('Belum ada siaran lain.');return;}
- const i=all.findIndex(r=>r.id===selected);if(all.length===1&&i===0){disconnectViewer();selected=null;connectedRoom=null;retryAfter=Date.now()+10000;setEmpty(true,'Menunggu host lain','Belum ada host lain di jaringan. Pilih kartu jika ingin kembali.');$('hostName').textContent='Menunggu host lain';setStatus('Geser atau pilih host jika sudah tersedia.');return;}
+ const all=[...rooms.values()];if(!all.length){disconnectViewer();connectedRoom=null;selected=null;$('hostName').textContent='Belum ada host';$('hostBio').textContent='';$('price').textContent='Menunggu live';setEmpty(true,'Mencari host live','Host dapat ditemukan dari jaringan internet berbeda.');setStatus('Belum ada siaran lain.');return;}
+ const i=all.findIndex(r=>r.id===selected);if(all.length===1&&i===0){disconnectViewer();selected=null;connectedRoom=null;retryAfter=Date.now()+10000;setEmpty(true,'Menunggu host lain','Belum ada host lain di jaringan. Pilih kartu jika ingin kembali.');$('hostName').textContent='Menunggu host lain';$('hostBio').textContent='';setStatus('Geser atau pilih host jika sudah tersedia.');return;}
  connectRoom(all[(i+1)%all.length]);
 }
 function startPeer(id,hostSide){
@@ -182,7 +182,7 @@ window.onNativeEvent=raw=>{
  }
  if(e.type==='connected'){
   if(e.incoming&&role==='host'&&hosting){hostPeers.set(e.peer,startPeer(e.peer,true));showHost();}
-  else if(!e.incoming&&role==='viewer'){viewer=startPeer('host',false);send('host',{type:'hello',device});}
+  else if(!e.incoming&&role==='viewer'){viewer=startPeer('host',false);send('host',{type:'hello',device:native.identity()});}
   else if(native)native.kick(e.peer);
  }
  if(e.type==='signal'){

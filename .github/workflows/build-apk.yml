@@ -1,10 +1,12 @@
-name: Build TOP LIVE Android Internet APK
+name: Build TOP LIVE V0.7 Account APK
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - 'app/**'
+      - 'auth-client/**'
+      - 'backend/**'
       - '*.gradle'
       - 'gradle.properties'
       - '.github/workflows/build-apk.yml'
@@ -28,21 +30,29 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Bundle official account SDK
+        run: |
+          npm ci --prefix auth-client
+          auth-client/node_modules/.bin/esbuild auth-client/index.mjs --bundle --platform=browser --format=iife --minify --outfile=app/src/main/assets/auth.js
       - name: Verify TOP LIVE backend and client syntax
         run: |
-          curl --fail --silent --show-error --max-time 45 https://br-wispy-grass-bijdsp0n-toplive.compute.c-5.ap-southeast-1.aws.neon.tech/health
+          curl --fail --silent --show-error --max-time 45 https://br-wispy-grass-bijdsp0n-toplive7.compute.c-5.ap-southeast-1.aws.neon.tech/health
           node --check app/src/main/assets/cloud.js
           node --check app/src/main/assets/app.js
+          node tests/billing.cjs
       - name: Build and test Android APK
         run: gradle --no-daemon :app:assembleDebug
       - name: Verify signed APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/TOP_LIVE_V06_INTERNET_TEST.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs dist/TOP_LIVE_V06_INTERNET_TEST.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/TOP_LIVE_V07_ACCOUNT_TEST.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs dist/TOP_LIVE_V07_ACCOUNT_TEST.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: TOP_LIVE_V06_INTERNET_APK
-          path: dist/TOP_LIVE_V06_INTERNET_TEST.apk
+          name: TOP_LIVE_V07_ACCOUNT_APK
+          path: dist/TOP_LIVE_V07_ACCOUNT_TEST.apk
           if-no-files-found: error
           retention-days: 30

@@ -2,21 +2,60 @@
 'use strict';
 // Private Internet trial: only control-plane and SDP/ICE travel through Neon.
 // Per-device credentials and tester code are never embedded in this bundle.
-const API="https://br-wispy-grass-bijdsp0n-toplive.compute.c-5.ap-southeast-1.aws.neon.tech/";
-const key='tl06-device-token', codeKey='tl06-test-access';
-let token=localStorage.getItem(key);
-if(!token||!/^[a-f0-9]{64}$/.test(token)){token=Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');localStorage.setItem(key,token);}
-let code=localStorage.getItem(codeKey)||'',ready=false,paused=false,busy=false,timer=null,hostRoom=null,viewerPeer=null,hostPeers=new Set(),out=[],ack=0,epoch=0,lastOk=Date.now(),consecutiveErrors=0;
+const API="https://br-wispy-grass-bijdsp0n-toplive7.compute.c-5.ap-southeast-1.aws.neon.tech/";
+const codeKey='tl07-test-access', loggedOutKey='tl07-logged-out';
+const auth=window.TopLiveAuth;
+let code=localStorage.getItem(codeKey)||'',profile=null,user=null,jwt=null,jwtUntil=0,registering=false,accountBusy=false,ready=false,paused=false,busy=false,timer=null,hostRoom=null,viewerPeer=null,hostPeers=new Set(),out=[],ack=0,epoch=0,lastOk=Date.now(),consecutiveErrors=0;
+const $=id=>document.getElementById(id);
 const deliver=e=>window.onNativeEvent?.(JSON.stringify(e));
-const access=(show,message)=>{const el=document.getElementById('accessPanel');el.hidden=!show;document.getElementById('accessMessage').textContent=message||'';};
+const access=(show,message)=>{$('accessPanel').hidden=!show;$('accessMessage').textContent=message||'';};
 const err=message=>deliver({type:'error',message});
-async function api(op,input={}){
+function assertResult(r){if(r?.error)throw Error(r.error.message||'Permintaan akun gagal.');return r?.data;}
+async function getJWT(force=false){
+ if(!force&&jwt&&Date.now()<jwtUntil)return jwt;
+ const r=await auth.token();const t=assertResult(r)?.token;
+ if(!t){const e=new Error('Silakan masuk kembali.');e.status=401;throw e;}
+ try{const part=t.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');jwtUntil=JSON.parse(atob(part)).exp*1000-30000;}catch{jwtUntil=Date.now()+10000;}
+ jwt=t;return t;
+}
+async function api(op,input={},retry=true){
  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),18000);
  try{
-  const res=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+code,'X-Client-Token':token},body:JSON.stringify({op,input}),signal:ctl.signal,cache:'no-store'});
+  const t=await getJWT(!retry);
+  const res=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+t,'X-Test-Code':code},body:JSON.stringify({op,input}),signal:ctl.signal,cache:'no-store'});
   const data=await res.json();
+  if(res.status===401&&retry){jwt=null;return api(op,input,false);}
   if(!res.ok||!data.ok){const error=new Error(data.error||'Server tidak merespons');error.status=res.status;throw error;}return data;
  }finally{clearTimeout(timeout);}
+}
+function applyProfile(p){
+ profile=p;$('name').value=p.displayName;$('rate').value=p.rate;
+ $('profileName').value=p.displayName;$('profileBio').value=p.bio;$('profileRate').value=p.rate;
+}
+async function activate(){
+ const current=assertResult(await auth.getSession());
+ if(!current?.user){const e=Error('Silakan masuk akun.');e.status=401;throw e;}
+ user=current.user;jwt=null;ack=0;out=[];
+ const r=await api('profile');applyProfile(r.profile);
+ localStorage.setItem(codeKey,code);localStorage.removeItem(loggedOutKey);
+ ready=true;paused=false;lastOk=Date.now();consecutiveErrors=0;access(false);queuePoll();
+}
+async function submitAuth(event){
+ event.preventDefault();if(accountBusy)return;
+ if(!auth){access(true,'Komponen akun tidak tersedia.');return;}
+ const entered=$('accessCode').value.trim().toUpperCase(),email=$('authEmail').value.trim(),password=$('authPassword').value,name=$('registerDisplay').value.trim();
+ if(!entered||!email||password.length<8||(registering&&!name)){access(true,'Lengkapi data akun. Kata sandi minimal 8 karakter.');return;}
+ code=entered;accountBusy=true;$('accessButton').disabled=true;$('authToggle').disabled=true;access(true,registering?'Mendaftarkan akun…':'Memeriksa akun…');
+ try{
+  if(registering)assertResult(await auth.signUp.email({email,password,name}));else assertResult(await auth.signIn.email({email,password}));
+  $('authPassword').value='';await activate();
+ }catch(e){ready=false;access(true,e.message||'Gagal masuk. Coba kembali.');}
+ finally{accountBusy=false;$('accessButton').disabled=false;$('authToggle').disabled=false;}
+}
+function toggleAuth(){
+ registering=!registering;$('authTitle').textContent=registering?'Daftar akun':'Masuk akun';$('registerName').hidden=!registering;$('registerDisplay').required=registering;
+ $('authPassword').autocomplete=registering?'new-password':'current-password';$('accessButton').textContent=registering?'Daftar':'Masuk';
+ $('authToggle').textContent=registering?'Sudah punya akun? Masuk':'Belum punya akun? Daftar';$('accessMessage').textContent=registering?'Buat akun menggunakan email Anda.':'Masuk untuk menonton live secara otomatis.';
 }
 function queuePoll(delay=0){clearTimeout(timer);if(ready&&!paused)timer=setTimeout(poll,delay);}
 function signalId(){return crypto.randomUUID();}
@@ -46,19 +85,10 @@ async function poll(){
   for(const room of data.rooms||[])deliver({type:'room',room:{...room,address:'Internet',port:0}});
  }catch(e){
   consecutiveErrors++;
-  if(e.status===401){await resetLocal(false);access(true,'Kode uji salah atau telah diganti. Masukkan kode terbaru.');}
+  if(e.status===401||e.status===403){await resetLocal(false);$('profilePanel').hidden=true;access(true,e.message);}
   else if(consecutiveErrors===1)err('Server internet belum terhubung. Mencoba kembali…');
   if(Date.now()-lastOk>35000&&(hostRoom||viewerPeer)){window.onBackground?.();err('Koneksi signaling terputus. Siaran dihentikan.');}
  }finally{busy=false;queuePoll(consecutiveErrors?Math.min(15000,1500*consecutiveErrors):(hostRoom||viewerPeer||out.length?900:3000));}
-}
-async function unlock(value){
- code=value.trim().toUpperCase();if(!code){access(true,'Masukkan kode uji yang diberikan pemilik TOP LIVE.');return;}
- document.getElementById('accessButton').disabled=true;access(true,'Menghubungkan ke server…');
- try{
-  await api('poll',{ack,messages:[]});
-  localStorage.setItem(codeKey,code);ready=true;paused=false;lastOk=Date.now();consecutiveErrors=0;access(false);queuePoll();
- }catch(e){ready=false;access(true,e.message||'Server belum tersedia.');}
- finally{document.getElementById('accessButton').disabled=false;}
 }
 function disconnect(){
  const p=viewerPeer;viewerPeer=null;epoch++;if(p){out=out.filter(x=>x.peer!==p);api('leave',{peer:p}).catch(()=>{});deliver({type:'disconnected',peer:'host'});}
@@ -72,15 +102,15 @@ async function resetLocal(clear=true){
  window.onBackground?.();
 }
 window.CloudLive={
- identity:()=>token,
+ identity:()=>profile?.id||'unknown',
  host:async(name,rate)=>{
-  if(!ready){err('Masukkan kode uji terlebih dahulu.');return;}
+  if(!ready){err('Masuk akun terlebih dahulu.');return;}
   disconnect();await stopRoom();const myEpoch=++epoch;
   try{const r=await api('host',{name,rate});if(myEpoch!==epoch){await api('stop');return;}hostRoom=r.id;deliver({type:'hostReady',id:r.id,address:'Server internet TOP LIVE'});queuePoll();}
   catch(e){err('Gagal membuka room: '+e.message);window.onHostFailure?.();}
  },
  connectRoom:async(room)=>{
-  if(!ready){err('Masukkan kode uji terlebih dahulu.');return;}
+  if(!ready){err('Masuk akun terlebih dahulu.');return;}
   disconnect();const myEpoch=++epoch;
   try{const r=await api('join',{room});if(myEpoch!==epoch){await api('leave',{peer:r.peer});return;}viewerPeer=r.peer;deliver({type:'connected',peer:'host',incoming:false});queuePoll();}
   catch(e){err('Gagal bergabung: '+e.message);queuePoll(1500);}
@@ -101,11 +131,34 @@ window.CloudLive={
  pause:()=>{paused=true;clearTimeout(timer);disconnect();stopRoom();},
  resume:()=>{paused=false;if(ready)queuePoll();},
 };
-window.addEventListener('DOMContentLoaded',()=>{
- document.getElementById('accessButton').onclick=()=>unlock(document.getElementById('accessCode').value);
- document.getElementById('accessCode').addEventListener('keydown',e=>{if(e.key==='Enter')unlock(e.target.value)});
- document.getElementById('changeAccess').onclick=async()=>{await resetLocal();document.getElementById('accessCode').value='';access(true,'Masukkan kode uji baru.');};
- if(code){document.getElementById('accessCode').value=code;unlock(code);}else access(true,'Masukkan kode akses uji pada kedua HP, hanya sekali.');
+window.addEventListener('DOMContentLoaded',async()=>{
+ $('authForm').onsubmit=submitAuth;$('authToggle').onclick=toggleAuth;
+ $('accountButton').onclick=()=>{if(!ready||!profile)return;$('profileEmail').textContent=user?.email||'';$('profileName').value=profile.displayName;$('profileBio').value=profile.bio;$('profileRate').value=profile.rate;$('profileMessage').textContent='';$('profilePanel').hidden=false;};
+ $('closeProfile').onclick=()=>{$('profilePanel').hidden=true;};
+ $('profileForm').onsubmit=async e=>{
+  e.preventDefault();if(!ready||accountBusy)return;accountBusy=true;$('saveProfile').disabled=true;
+  try{const r=await api('updateProfile',{displayName:$('profileName').value.trim(),bio:$('profileBio').value.trim(),rate:Number($('profileRate').value)});applyProfile(r.profile);$('profileMessage').textContent='Profil tersimpan. Perubahan nama dan tarif berlaku untuk siaran berikutnya.';}
+  catch(e){$('profileMessage').textContent=e.message;}
+  finally{accountBusy=false;$('saveProfile').disabled=false;}
+ };
+ $('passwordForm').onsubmit=async e=>{
+  e.preventDefault();if(!ready||accountBusy)return;accountBusy=true;$('savePassword').disabled=true;
+  const currentPassword=$('currentPassword').value,newPassword=$('newPassword').value;
+  try{assertResult(await auth.changePassword({currentPassword,newPassword,revokeOtherSessions:true}));jwt=null;$('profileMessage').textContent='Kata sandi berhasil diubah.';}
+  catch(e){$('profileMessage').textContent=e.message;}
+  finally{$('currentPassword').value='';$('newPassword').value='';accountBusy=false;$('savePassword').disabled=false;}
+ };
+ $('logout').onclick=async()=>{
+  if(accountBusy)return;accountBusy=true;$('logout').disabled=true;localStorage.setItem(loggedOutKey,'1');
+  try{await resetLocal(false);assertResult(await auth.signOut());}catch{}
+  finally{user=null;profile=null;jwt=null;ack=0;out=[];$('profilePanel').hidden=true;$('authEmail').value='';$('authPassword').value='';access(true,'Anda sudah keluar. Masuk untuk melanjutkan.');accountBusy=false;$('logout').disabled=false;}
+ };
+ $('accessCode').value=code;
+ if(auth&&code&&!localStorage.getItem(loggedOutKey)){
+  accountBusy=true;$('accessButton').disabled=true;$('authToggle').disabled=true;access(true,'Memulihkan sesi akun…');
+  try{await activate();}catch(e){access(true,e.message||'Masuk untuk melanjutkan.');}
+  finally{accountBusy=false;$('accessButton').disabled=false;$('authToggle').disabled=false;}
+ }else access(true,auth?'Masuk atau daftar akun untuk mulai menonton.':'Komponen akun tidak tersedia.');
 });
 
 })();

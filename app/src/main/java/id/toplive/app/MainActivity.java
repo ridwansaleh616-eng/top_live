@@ -41,6 +41,8 @@ public class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web,true);
         web.setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest req){
                 return !trusted(req.getUrl());
@@ -49,7 +51,7 @@ public class MainActivity extends Activity {
                 Uri u=req.getUrl();
                 if(trusted(u)){
                     String path=u.getPath();
-                    if("/".equals(path)||"/index.html".equals(path)||"/app.js".equals(path)||"/app.css".equals(path)||"/cloud.js".equals(path)){
+                    if("/".equals(path)||"/index.html".equals(path)||"/app.js".equals(path)||"/app.css".equals(path)||"/cloud.js".equals(path)||"/auth.js".equals(path)){
                         try {
                             String file="/".equals(path)?"index.html":path.substring(1);
                             String mime=file.endsWith(".js")?"application/javascript":file.endsWith(".css")?"text/css":"text/html";
@@ -57,8 +59,9 @@ public class MainActivity extends Activity {
                         } catch(IOException ignored){}
                     }
                 }
-                if("https".equals(u.getScheme())&&"br-wispy-grass-bijdsp0n-toplive.compute.c-5.ap-southeast-1.aws.neon.tech".equals(u.getHost())
+                if("https".equals(u.getScheme())&&"br-wispy-grass-bijdsp0n-toplive7.compute.c-5.ap-southeast-1.aws.neon.tech".equals(u.getHost())
                     &&(u.getPort()==-1||u.getPort()==443)&&("/".equals(u.getPath())||"/health".equals(u.getPath())))return null;
+                if("https".equals(u.getScheme())&&"ep-old-shape-bic5gm1z.neonauth.c-5.ap-southeast-1.aws.neon.tech".equals(u.getHost())&&(u.getPort()==-1||u.getPort()==443)&&u.getPath()!=null&&(u.getPath().equals("/neondb/auth")||u.getPath().startsWith("/neondb/auth/")))return null;
                 return new WebResourceResponse("text/plain","UTF-8",403,"Blocked",Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
             }
         });
