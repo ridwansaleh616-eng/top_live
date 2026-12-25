@@ -1,18 +1,15 @@
-# TOP LIVE V0.7 — Account private test
+# TOP LIVE V0.8 — private pilot
+This is an additive continuation of V0.7. V0.7's rooms and profiles remain untouched. A new Android application ID and a permanent local signing key keep the earlier debug APK installable alongside this one; do not overwrite the signing key. The managed Neon Auth account remains the same.
 
-Android private test: managed Neon Auth email/password account, login/logout, persistent profile (display name, bio, default rate), password change, authenticated room discovery and signaling. V0.7 uses a separate application ID (id.toplive.app.accounts); old APK versions remain installed and their rooms are isolated.
+## Pilot features
+- Email/password, OTP email verification and password reset. V0.8 checks the verified flag in the managed Auth database; V0.7 sign-in settings are not changed except revoke sessions on password reset.
+- Age 18+ declaration and rules. Admin code plus authenticated account required for control panel; approve host requests, reject, ban/unban, report resolution. This is attestation, not identity verification.
+- Per-room 120 seconds free with server timestamps. Explicit paid-minute confirmation, temporary credit reservation, elapsed connected time, proportional credit refund on leave/timeout, fixed 70:30 settlement, gift 500 test credits. All amounts **simulation only**. No transfer, QRIS, cash or withdrawal of real money.
+- Server-owned test wallet and transaction history; manual admin approval of simulated top-up and withdrawal using unique test references.
+- Follow, in-app live notices, chat and report/block/kick with safe text rendering.
+- WebRTC media directly between devices. Capped at 4 viewers/room and 8 rooms. Video bitrate capped where supported; ICE restart attempted. Optional TURN using coturn REST shared secret and TURN_URLS, signed short-lived credentials. No TURN server configured; SFU/mass audience requires provider and device tests. No recording. Billing is not production-grade DRM on P2P.
+- Use on two devices and different networks first. Only users who own their email should register; no money should be transferred. The private test access code remains V0.7's and is not in the repository. The admin code is separate.
 
-## Test
-1. Install V0.7 on two Android phones, enter the existing private tester access code, then register one account for each phone using different email addresses (minimum 8-character password). Do not share this test code publicly.
-2. On host phone choose Jadi host; choose a rate and start broadcasting after granting camera and microphone permissions.
-3. Viewer automatically discovers and joins the first available V0.7 room. Other active rooms can be selected or swiped through.
-4. Free viewing for 120 seconds, then explicit approval for each extra minute, simulated gift, 70:30 host/platform split. Co-host requires approval.
-5. Profile is editable and stored in the database. Change password from profile. Logout disables local room access and attempts to revoke the managed session. Keep app in foreground; leaving the app ends the current media session.
-
-## Backend and build
-- Dedicated TOP LIVE Neon project, no connection to OPTIMA. V0.7 profile/room/link/message tables and dispatch are in 002_accounts.sql. The older 001_schema.sql is retained for history.
-- Function verifies managed Auth JWT signature, issuer, audience, expiry and private access code. Public room metadata does not contain email or password. Never commit credentials.
-- Native Android WebView allows only app assets and required HTTPS auth/signaling endpoints. Uses official Neon Auth browser SDK bundled at build time via npm ci and esbuild.
-- P2P WebRTC audio/video with STUN; no TURN/SFU, so media may fail on restrictive mobile networks. The backend does not store audio/video.
-- Existing limits: 8 rooms, 4 viewers per room, 1 co-host. Closed test only: email verification and production password recovery not configured; no production abuse/moderation or age controls yet. Demo balance is not real money and is not a central authoritative ledger.
-- Github Actions builds and verifies debug-signed APK. Device-level camera/video and login on Android must be tested separately; production requires those tests, TURN/SFU, moderation, real payments and server-authoritative ledger, verified email and recovery, and release signing.
+## Backend
+Main has additive schema backend/003_v08.sql and separate toplive8 function; earlier toplive7 is unchanged. Neon JWT signature and issuer validation; email verification checked in Auth user table; admin hash and tester code in environment. Use a branch to run tests/v08.sql with synthetic fixtures only; never run fixtures on main. Optional TURN_SHARED_SECRET and TURN_URLS must not be committed. 
+The 47 sandbox assertions passed for host approval, authorization, 120-second clock, replay-safe simulated gift and minute debits, refund, 70:30, chat/follow, report, ban and top-up. SDK OTP routes (mocked and live validation-only) and UI logic checked. Actual delivery of OTP and real camera/video between phones not verified. Push notifications off-app, real settlement and SFU remain production blockers.

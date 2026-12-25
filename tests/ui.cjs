@@ -1,0 +1,21 @@
+const {JSDOM}=require('jsdom');
+const fs=require('fs'),assert=require('assert');
+const root='app/src/main/assets/',d=new JSDOM(fs.readFileSync(root+'index.html','utf8'),{url:'https://toplive.local',runScripts:'outside-only'}),w=d.window;
+const $=id=>w.document.getElementById(id);let requests=[],room=null,peer=null,profile={id:'u',displayName:'UJI',rate:1000,bio:'',balance:10000,earnings:0,hostStatus:'none',ageOk:true};
+w.HTMLMediaElement.prototype.play=async()=>{};w.HTMLMediaElement.prototype.pause=()=>{};w.MediaStream=class {getTracks(){return []}};
+w.CloudLive={api:async(op,input)=>{requests.push({op,input});if(op==='wallet')return {ok:true,balance:10000,earnings:700,requests:[],history:[]};if(op==='adminOverview')return{ok:true,stats:{rooms:0,viewers:0,platform:0},members:[{id:'abc',name:'Uji',host_status:'pending',age_ok:true}],requests:[],reports:[]};return {ok:true,state:{mode:'paid',remaining:60000,balance:9000}}},refreshProfile:async()=>{profile.hostStatus='pending';w.setProfile(profile)},identity:()=>profile.id,room:()=>room,peer:()=>peer,connectRoom:()=>{peer='peer1'},disconnect:()=>{peer=null},stopRoom:()=>{room=null},send:()=>{},kick:()=>{},pause:()=>{},resume:()=>{}};
+w.eval(fs.readFileSync(root+'app.js','utf8')+'\n'+fs.readFileSync(root+'extras.js','utf8'));
+const wait=()=>new Promise(r=>setTimeout(r,80));
+(async()=>{
+ w.setProfile(profile);assert($('startHost').disabled);$('hostApply').click();await wait();assert($('hostApply').disabled);assert(requests.some(x=>x.op==='hostApply'));
+ w.setProfile({...profile,hostStatus:'approved'});assert(!$('startHost').disabled);
+ $('walletButton').click();await wait();assert($('extraBody').textContent.includes('Saldo uji Rp10.000'));assert($('extraBody').textContent.includes('Bukan uang asli'));
+ const top=[...$('extraBody').querySelectorAll('button')].find(b=>b.textContent==='Ajukan top-up uji');top.click();await wait();assert(requests.some(x=>x.op==='request'&&x.input.kind==='topup'&&x.input.amount===10000));
+ $('extraClose').click();assert($('extras').hidden);
+ $('adminButton').click();const code=$('extraBody').querySelector('input');code.value='example-test-code';$('extraBody').querySelector('button').click();await wait();assert($('extraBody').textContent.includes('Pengelolaan host'));assert(requests.some(x=>x.op==='adminOverview'&&x.input.adminCode==='example-test-code'));
+ $('extraClose').click();w.applyJoinState({mode:'locked',remaining:0,balance:9000});assert(!$('gate').hidden);assert($('remote').muted);
+ w.applyJoinState({mode:'free',remaining:60000,balance:9000});assert($('gate').hidden);
+ w.renderFollowNotice([{id:'a',following:true,name:'UJI'}]);assert($('notice').textContent.includes('UJI'));
+ peer='p';w.renderChat([{id:1, sender:'x',name:'<script>',message:'<img onerror=evil()>'}],[]);assert($('chatMessages').textContent.includes('<img onerror=evil()>'));assert(!$('chatMessages').querySelector('img'));
+ console.log('PASS host approval, wallet, admin, server state, follow and safe chat UI');d.window.close();
+})().catch(e=>{console.error(e);d.window.close();process.exit(1)});

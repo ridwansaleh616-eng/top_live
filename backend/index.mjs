@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual, createPublicKey, verify } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual, createPublicKey, verify } from 'node:crypto';
 const origin='https://toplive.local';
 const cors={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'authorization,content-type,x-test-code','Access-Control-Allow-Methods':'POST,GET,OPTIONS','Cache-Control':'no-store','Vary':'Origin'};
 const reply=(body,status=200)=>Response.json(body,{status,headers:cors});
@@ -39,25 +39,35 @@ async function sql(query,params=[]){
  return (await response.json()).rows;
 }
 function clientId(claim){return hash(claim.sub).toString('hex');}
-function safeName(value){return typeof value==='string'?value.trim().slice(0,45):'';}
-async function fetchProfile(claim){
- const id=clientId(claim),display=safeName(claim.name)||'Pengguna TOP LIVE';
- const rows=await sql('insert into tl7_profiles(user_id,display_name) values($1,$2) on conflict(user_id) do update set user_id=excluded.user_id returning display_name,bio,rate',[id,display]);
- const p=rows[0];return{id,displayName:p.display_name,bio:p.bio,rate:Number(p.rate)};
-}
-async function updateProfile(claim,input){
- const display=safeName(input.displayName),bio=typeof input.bio==='string'?input.bio.trim():null,rate=Number(input.rate);
- if(!display||typeof input.displayName!=='string'||input.displayName.trim().length>45||bio===null||bio.length>160||!Number.isInteger(rate)||rate<100||rate>100000)return null;
- const rows=await sql('insert into tl7_profiles(user_id,display_name,bio,rate) values($1,$2,$3,$4) on conflict(user_id) do update set display_name=excluded.display_name,bio=excluded.bio,rate=excluded.rate,updated_at=now() returning display_name,bio,rate',[clientId(claim),display,bio,rate]);
- const p=rows[0];return{id:clientId(claim),displayName:p.display_name,bio:p.bio,rate:Number(p.rate)};
-}
+
 let healthChecked=0,healthy=false;
+// Optional self-hosted coturn REST credentials, short-lived and never embedded in APK.
+function rtcConfig(id){
+ const iceServers=[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']}];
+ const secret=process.env.TURN_SHARED_SECRET,urls=(process.env.TURN_URLS||'').split(',').map(s=>s.trim()).filter(s=>/^turns?:[a-z0-9.-]+(?::[0-9]+)?(?:\?transport=(?:udp|tcp))?$/i.test(s));
+ if(secret&&secret.length>=24&&urls.length){const username=Math.floor(Date.now()/1000+600)+':'+id.slice(0,16);iceServers.push({urls,username,credential:createHmac('sha1',secret).update(username).digest('base64')});}
+ return {iceServers,relayConfigured:iceServers.length>1};
+}
+const adminOps=new Set(['adminOverview','adminHost','adminBan','adminRequest','adminReport']);
+const ops=new Set(['profile','age','updateProfile','hostApply','wallet','request','host','join','stop','leave','kick','extend','gift','chat','follow','report','block','poll']);
+function adminAllowed(code){
+ const expected=process.env.ADMIN_ACCESS_HASH||'';
+ return typeof code==='string'&&code.length<=100&&/^[a-f0-9]{64}$/.test(expected)&&timingSafeEqual(hash(code.trim()),Buffer.from(expected,'hex'));
+}
+const limit=new Map();
+function permit(k,n,ms){
+ const now=Date.now(),q=limit.get(k);
+ if(q&&now-q.time<ms){q.n++;return q.n<=n;}
+ if(limit.size>10000)for(const [id,row] of limit)if(now-row.time>60000)limit.delete(id);
+ if(limit.size>12000)return false;
+ limit.set(k,{time:now,n:1});return true;
+}
 export default {async fetch(req){
  const path=new URL(req.url).pathname.replace(/\/$/,'')||'/';
  if(req.method==='OPTIONS')return new Response(null,{status:204,headers:cors});
  if(req.method==='GET'&&path==='/health'){
-  if(Date.now()-healthChecked>60000){try{const r=await sql("select (to_regclass('public.tl7_profiles') is not null and to_regclass('public.tl7_rooms') is not null) as ok");healthy=r[0]?.ok===true||r[0]?.ok==='t'||r[0]?.ok==='true';}catch{healthy=false;}healthChecked=Date.now();}
-  return reply({service:'TOP LIVE V0.7',ok:healthy},healthy?200:503);
+  if(Date.now()-healthChecked>60000){try{const r=await sql("select (to_regclass('public.tl8_members') is not null and to_regclass('public.tl8_rooms') is not null) as ok");healthy=r[0]?.ok===true||r[0]?.ok==='t'||r[0]?.ok==='true';}catch{healthy=false;}healthChecked=Date.now();}
+  return reply({service:'TOP LIVE V0.8',ok:healthy,mode:'simulation',media:'P2P',maxViewers:4},healthy?200:503);
  }
  if(req.method!=='POST'||path!=='/')return reply({ok:false,error:'not found'},404);
  if(!validCode(req))return reply({ok:false,error:'Kode uji tidak valid'},403);
@@ -65,13 +75,19 @@ export default {async fetch(req){
  const length=Number(req.headers.get('content-length')||0);if(length>320000)return reply({ok:false,error:'too large'},413);
  try{
   const raw=await req.text();if(raw.length>320000)return reply({ok:false,error:'too large'},413);
-  const body=JSON.parse(raw),op=body.op,input=body.input||{};
-  if(op==='profile')return reply({ok:true,profile:await fetchProfile(claim)});
-  if(op==='updateProfile'){const p=await updateProfile(claim,input);return p?reply({ok:true,profile:p}):reply({ok:false,error:'Nama, bio atau tarif tidak valid'},400);}
-  if(!['host','join','stop','leave','kick','poll'].includes(op))return reply({ok:false,error:'invalid operation'},400);
-  if(op==='host'){const p=await fetchProfile(claim);input.name=p.displayName;}
-  const rows=await sql('select tl7_dispatch($1,$2,$3::jsonb) as result',[clientId(claim),op,JSON.stringify(input)]);
+  const body=JSON.parse(raw),op=body.op,input=body.input||{},id=clientId(claim);
+  if(!input||typeof input!=='object'||Array.isArray(input))return reply({ok:false,error:'Permintaan tidak valid'},400);
+  const admin=adminOps.has(op);
+  if(!admin&&!ops.has(op))return reply({ok:false,error:'Operasi tidak valid'},400);
+  if(!permit(id+(admin?'admin':'normal'),admin?12:180,60000))return reply({ok:false,error:'Terlalu banyak percobaan'},429);
+  if(admin&&!adminAllowed(input.adminCode))return reply({ok:false,error:'Kode admin salah'},403);
+  delete input.adminCode;
+  input.claimName=typeof claim.name==='string'?claim.name.slice(0,45):'Pengguna TOP LIVE';
+  // Do not change V0.7's Auth settings: V0.8 alone requires verified email.
+  if(!/^[0-9a-f-]{36}$/i.test(claim.sub))return reply({ok:false,error:'Akun tidak valid'},401);
+  const rows=await sql(`select case when exists(select 1 from neon_auth."user" where id=$5::uuid and "emailVerified" and not coalesce(banned,false)) then tl8_dispatch($1,$2,$3::jsonb,$4) else jsonb_build_object('ok',$2='profile','emailVerificationRequired',true,'error','Verifikasi email terlebih dahulu') end as result`,[id,op,JSON.stringify(input),admin,claim.sub]);
   let result=rows?.[0]?.result;if(typeof result==='string')result=JSON.parse(result);
-  return reply(result||{ok:false,error:'empty response'},result?.ok?200:409);
- }catch(e){console.error('TOP LIVE request failed:',e.name||'Error');return reply({ok:false,error:'Server belum siap. Coba lagi.'},503);}
+  if(result?.ok&&(op==='profile'||op==='poll'))result.rtc=rtcConfig(id);
+  return reply(result||{ok:false,error:'Respons kosong'},result?.ok?200:409);
+ }catch(e){console.error('TOP LIVE V0.8 request failed:',e.name||'Error');return reply({ok:false,error:'Server belum siap. Coba lagi.'},503);}
 }};

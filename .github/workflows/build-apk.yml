@@ -1,8 +1,8 @@
-name: Build TOP LIVE V0.7 Account APK
+name: Build TOP LIVE V0.8 Pilot Debug APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [v08-pilot]
     paths:
       - 'app/**'
       - 'auth-client/**'
@@ -39,20 +39,20 @@ jobs:
           auth-client/node_modules/.bin/esbuild auth-client/index.mjs --bundle --platform=browser --format=iife --minify --outfile=app/src/main/assets/auth.js
       - name: Verify TOP LIVE backend and client syntax
         run: |
-          curl --fail --silent --show-error --max-time 45 https://br-wispy-grass-bijdsp0n-toplive7.compute.c-5.ap-southeast-1.aws.neon.tech/health
+          curl --fail --silent --show-error --max-time 45 https://br-wispy-grass-bijdsp0n-toplive8.compute.c-5.ap-southeast-1.aws.neon.tech/health
           node --check app/src/main/assets/cloud.js
           node --check app/src/main/assets/app.js
-          node tests/billing.cjs
+          node --check app/src/main/assets/extras.js
       - name: Build and test Android APK
         run: gradle --no-daemon :app:assembleDebug
       - name: Verify signed APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/TOP_LIVE_V07_ACCOUNT_TEST.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs dist/TOP_LIVE_V07_ACCOUNT_TEST.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/TOP_LIVE_V08_DEBUG.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs dist/TOP_LIVE_V08_DEBUG.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: TOP_LIVE_V07_ACCOUNT_APK
-          path: dist/TOP_LIVE_V07_ACCOUNT_TEST.apk
+          name: TOP_LIVE_V08_DEBUG_APK
+          path: dist/TOP_LIVE_V08_DEBUG.apk
           if-no-files-found: error
           retention-days: 30

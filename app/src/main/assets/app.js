@@ -5,7 +5,8 @@ const native=window.CloudLive;
 let role='viewer', rooms=new Map(), selected=null, connectedRoom=null, viewer=null, connecting=false, retryAfter=0;
 let hostStream=null, guestStream=null, hostId=null, hostRate=1000, hostName='', hosting=false, billHost=0,billApp=0;
 let hostPeers=new Map(), accounts=new Map(), pendingJoin=null, cohost=null;
-let viewerGate='connecting', viewerBalance=10000, viewerRemaining=120000;
+let viewerGate='connecting', viewerBalance=0, viewerRemaining=0;
+let serverProfile=null,lastServer=0,hostEarnings=0;
 
 function send(peer,data){if(native)native.send(peer,JSON.stringify(data));}
 function setStatus(t){$(role==='host'?'hostStatus':'status').textContent=t;}
@@ -14,7 +15,7 @@ function stopMedia(s){if(s)s.getTracks().forEach(t=>t.stop());}
 function attach(el,stream){el.srcObject=stream;el.hidden=!stream;if(stream)el.play().catch(()=>{});}
 function resetVideos(){attach($('local'),null);attach($('remote'),null);$('local').classList.remove('inset');$('remote').classList.remove('inset');$('liveBadge').hidden=true;}
 function clockText(ms){const s=Math.max(0,Math.ceil(ms/1000));return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');}
-function allowed(p){return p&&p.connected&&(p.kind==='free'||p.kind==='paid')&&p.account&&p.account.remaining>0;}
+function allowed(p){return p&&p.connected&&(p.kind==='free'||p.kind==='paid')&&p.account&&p.account.remaining>0&&Date.now()-lastServer<6000;}
 function showViewer(){
  $('balance').textContent=fmt(viewerBalance);
  $('gate').hidden=viewerGate!=='locked';
@@ -23,14 +24,14 @@ function showViewer(){
  $('timer').textContent=viewerGate==='free'?'Gratis '+clockText(viewerRemaining):viewerGate==='paid'?'Berbayar '+clockText(viewerRemaining):viewerGate==='locked'?'Waktu habis':'';
  $('join').disabled=!(viewer&&viewer.connected&&(viewerGate==='free'||viewerGate==='paid'))||!!guestStream;
  $('gift').disabled=!(viewer&&viewer.connected&&(viewerGate==='free'||viewerGate==='paid'))||viewerBalance<500;
- $('remote').style.visibility=viewerGate==='locked'?'hidden':'visible';
- $('remote').muted=viewerGate==='locked';
+ $('remote').style.visibility=['free','paid'].includes(viewerGate)&&Date.now()-lastServer<6000?'visible':'hidden';
+ $('remote').muted=!['free','paid'].includes(viewerGate)||Date.now()-lastServer>=6000;
 }
 function showHost(){
  $('count').textContent=[...hostPeers.values()].filter(p=>p.connected).length;
- $('hostEarn').textContent=fmt(billHost);$('appEarn').textContent=fmt(billApp);
+ $('hostEarn').textContent=fmt(hostEarnings);$('appEarn').textContent='30%';
  $('hostLabel').textContent=hosting?'Siaran aktif':'Mulai live';
- $('startHost').disabled=hosting;$('endHost').disabled=!hosting;
+ $('startHost').disabled=hosting||serverProfile?.hostStatus!=='approved';$('hostApply').hidden=serverProfile?.hostStatus==='approved';$('hostApply').textContent=serverProfile?.hostStatus==='pending'?'Menunggu verifikasi admin':'Ajukan jadi host';$('hostApply').disabled=serverProfile?.hostStatus==='pending';$('endHost').disabled=!hosting;
  $('name').disabled=hosting;$('rate').disabled=hosting;
  $('cohostRequest').hidden=!pendingJoin;
 }
@@ -38,7 +39,7 @@ function displayRooms(){
  const box=$('rooms');box.replaceChildren();
  if(role!=='viewer')return;
  for(const r of rooms.values()){
-  const b=document.createElement('button');b.textContent=r.name+' · '+fmt(r.rate)+'/m';b.onclick=()=>connectRoom(r);box.append(b);
+  const b=document.createElement('button');b.textContent=(r.following?'★ ':'')+r.name+' · '+fmt(r.rate)+'/m · '+(r.viewers||0)+' penonton';b.onclick=()=>connectRoom(r);box.append(b);
  }
 }
 function disconnectViewer(){
@@ -59,8 +60,8 @@ function nextRoom(){
  connectRoom(all[(i+1)%all.length]);
 }
 function startPeer(id,hostSide){
- const pc=new RTCPeerConnection({iceServers:[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']}]});
- const p={id,pc,hostSide,queue:Promise.resolve(),candidates:[],remoteSet:false,connected:false,hello:false,account:null,kind:'connecting',lastTick:performance.now(),senders:[],remoteStream:new MediaStream()};
+ const config=native.rtc?.();const pc=new RTCPeerConnection({iceServers:config?.iceServers||[{urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']}]});
+ const p={id,pc,hostSide,queue:Promise.resolve(),candidates:[],remoteSet:false,connected:false,hello:false,retry:0,account:null,kind:'connecting',lastTick:performance.now(),senders:[],remoteStream:new MediaStream()};
  pc.onicecandidate=e=>{if(e.candidate)send(id,{type:'ice',candidate:e.candidate.toJSON()});};
  pc.onconnectionstatechange=()=>{
   const state=pc.connectionState;
@@ -70,6 +71,7 @@ function startPeer(id,hostSide){
    else{connecting=false;$('liveBadge').hidden=false;setStatus('Video terhubung. Jika audio belum terdengar, ketuk video.');showViewer();}
   } else if(state==='failed'||state==='closed'||state==='disconnected'){
    p.connected=false;
+   if(hostSide)setSending(p,false);else{viewerGate='connecting';showViewer();}if(state==='failed'&&hostSide&&p.retry++<1){try{p.pc.setConfiguration({iceServers:native.rtc?.()?.iceServers||config?.iceServers||[{urls:'stun:stun.l.google.com:19302'}]});p.pc.restartIce();serial(p,()=>makeOffer(p));setStatus('Mencoba menyambung ulang video…');return;}catch{}}
    if(state==='failed'){setStatus('Koneksi video gagal. Koneksi langsung gagal; sebagian jaringan memerlukan relay TURN.');if(hostSide)native.kick(id);else{disconnectViewer();retryAfter=Date.now()+5000;setEmpty(true,'Koneksi gagal','Coba Wi-Fi atau jaringan lain. Relay TURN belum aktif.');}}
   }
  };
@@ -91,11 +93,6 @@ async function receiveRtc(p,msg){
  if(msg.type==='offer'){await setRemote(p,msg.sdp);const answer=await p.pc.createAnswer();await p.pc.setLocalDescription(answer);send(p.id,{type:'answer',sdp:p.pc.localDescription.toJSON()});}
  if(msg.type==='answer')await setRemote(p,msg.sdp);
 }
-function getAccount(id){
- if(!accounts.has(id))accounts.set(id,{balance:10000,free:120000,remaining:120000,paid:false});
- return accounts.get(id);
-}
-function copyState(p){send(p.id,{type:'state',mode:p.kind,remaining:p.account?.remaining||0,balance:p.account?.balance||0,rate:hostRate,name:hostName});}
 function setSending(p,on){
  for(const s of p.senders){const track=on?hostStream?.getTracks().find(t=>t.kind===s.kind):null;s.sender.replaceTrack(track||null).catch(()=>{});}
 }
@@ -105,23 +102,21 @@ function closeCohost(p){
 }
 function updateHostState(p){
  if(!p.account)return;
- if(p.account.remaining<=0){p.account.remaining=0;p.kind='locked';setSending(p,false);closeCohost(p);}
- else {p.kind=p.account.paid?'paid':'free';setSending(p,true);}
- copyState(p);showHost();
+ if(p.account.remaining<=0||Date.now()-lastServer>=6000){p.account.remaining=0;p.kind='locked';setSending(p,false);closeCohost(p);}
+ else {p.kind=p.account.mode;setSending(p,p.connected);}
+ showHost();
 }
-function charge(p,n){if(!p.account||p.account.balance<n)return false;p.account.balance-=n;const hostPart=Math.round(n*.7);billHost+=hostPart;billApp+=n-hostPart;return true;}
 async function hello(p,m){
  if(p.hello||!hosting)return;
  const id=String(m.device||'').slice(0,80);
  if(!/^[a-zA-Z0-9-]{8,80}$/.test(id)||[...hostPeers.values()].some(other=>other!==p&&other.accountId===id)){native.kick(p.id);return;}
- p.hello=true;p.accountId=id;p.account=getAccount(id);
- p.account.remaining=p.account.free;p.account.paid=false;
- p.kind=p.account.remaining>0?'free':'locked';
+ p.hello=true;p.accountId=id;
+ p.kind=p.account&&p.account.remaining>0?p.account.mode:'locked';
  for(const kind of ['video','audio']){
   const track=hostStream.getTracks().find(t=>t.kind===kind);
-  if(track){const trans=p.pc.addTransceiver(track,{direction:'sendrecv',streams:[hostStream]});p.senders.push({kind,sender:trans.sender});if(p.kind==='locked')await trans.sender.replaceTrack(null);}
+  if(track){const trans=p.pc.addTransceiver(track,{direction:'sendrecv',streams:[hostStream]});p.senders.push({kind,sender:trans.sender});if(kind==='video'){try{const params=trans.sender.getParameters();if(params.encodings?.length){params.encodings[0].maxBitrate=450000;await trans.sender.setParameters(params);}}catch{}}if(p.kind==='locked'||!p.connected)await trans.sender.replaceTrack(null);}
  }
- send(p.id,{type:'roomInfo',name:hostName,rate:hostRate,id:hostId});copyState(p);await makeOffer(p);
+ send(p.id,{type:'roomInfo',name:hostName,rate:hostRate,id:hostId});await makeOffer(p);
 }
 async function hostSignal(p,m){
  if(m.type==='hello'){await hello(p,m);return;}
@@ -130,11 +125,6 @@ async function hostSignal(p,m){
   if(m.type==='offer'&&(cohost!==p.id||!allowed(p)))return;
   await receiveRtc(p,m);return;
  }
- if(m.type==='extend'&&p.connected&&p.kind==='locked'&&charge(p,hostRate)){
-  p.account.paid=true;p.account.remaining=60000;p.lastTick=performance.now();updateHostState(p);
- }
- if(m.type==='topup'&&p.account.balance<=1000000){p.account.balance+=10000;copyState(p);}
- if(m.type==='gift'&&allowed(p)&&charge(p,500)){copyState(p);setStatus('Gift demo Rp500 diterima.');showHost();}
  if(m.type==='cohostAsk'){
   if(allowed(p)&&!cohost&&!pendingJoin){pendingJoin=p;showHost();}
   else send(p.id,{type:'cohostRejected'});
@@ -144,7 +134,7 @@ async function hostSignal(p,m){
 async function joinCohost(){
  if(!viewer||viewerGate==='locked')return;
  try{
-  guestStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:480},height:{ideal:640}},audio:true});
+  guestStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:360,max:480},height:{ideal:640,max:720},frameRate:{ideal:20,max:24}},audio:true});
   if(!viewer||viewerGate==='locked'){stopMedia(guestStream);guestStream=null;return;}
   attach($('local'),guestStream);$('local').classList.add('inset');
   for(const tr of viewer.pc.getTransceivers()){
@@ -155,12 +145,7 @@ async function joinCohost(){
  }catch(e){stopMedia(guestStream);guestStream=null;attach($('local'),null);if(viewer)send('host',{type:'cohostEnd'});setStatus('Izin kamera/mikrofon atau video gagal: '+e.message);}
 }
 async function viewerSignal(p,m){
- if(m.type==='roomInfo'){connectedRoom={...connectedRoom,name:m.name,rate:m.rate,id:m.id};selected=m.id;$('hostName').textContent=m.name;$('price').textContent=fmt(m.rate)+'/menit';showViewer();}
- if(m.type==='state'){
-  viewerGate=m.mode;viewerBalance=m.balance;viewerRemaining=m.remaining;
-  if(viewerGate==='locked'){stopMedia(guestStream);guestStream=null;attach($('local'),null);setStatus('Durasi habis. Setujui pembayaran demo untuk lanjut.');}
-  showViewer();
- }
+ if(m.type==='roomInfo'){showViewer();}
  if(m.type==='cohostAccepted')await joinCohost();
  if(m.type==='cohostRejected'){setStatus('Host belum menyetujui permintaan gabung.');}
  if(m.type==='cohostEnd'){stopMedia(guestStream);guestStream=null;attach($('local'),null);setStatus('Sesi co-host selesai.');showViewer();}
@@ -168,7 +153,7 @@ async function viewerSignal(p,m){
 }
 function hostDrop(id){
  const p=hostPeers.get(id);if(!p)return;
- if(p.account&&!p.account.paid)p.account.free=p.account.remaining;
+ 
  closeCohost(p);try{p.pc.close()}catch(_){}hostPeers.delete(id);showHost();
 }
 window.onNativeEvent=raw=>{
@@ -196,11 +181,11 @@ window.onNativeEvent=raw=>{
  if(e.type==='error'){connecting=false;selected=null;retryAfter=Date.now()+5000;setStatus(e.message);}
 };
 async function startHost(){
- if(!native||hosting||hostStream)return;
+ if(!native||hosting||hostStream||serverProfile?.hostStatus!=='approved')return;
  const rate=Number($('rate').value),name=$('name').value.trim();if(!name||!Number.isInteger(rate)||rate<100||rate>100000){setStatus('Masukkan nama dan tarif Rp100–Rp100.000.');return;}
  $('startHost').disabled=true;
  try{
-  hostStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:480},height:{ideal:640}},audio:true});
+  hostStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:360,max:480},height:{ideal:640,max:720},frameRate:{ideal:20,max:24}},audio:true});
   if(role!=='host'){stopMedia(hostStream);hostStream=null;return;}
   hostName=name;hostRate=rate;accounts.clear();billHost=billApp=0;attach($('local'),hostStream);$('local').classList.remove('inset');setEmpty(false);native.host(name,rate);
  }catch(e){stopMedia(hostStream);hostStream=null;setStatus('Kamera atau mikrofon tidak tersedia: '+e.message);showHost();}
@@ -217,28 +202,38 @@ function switchRole(){
 $('switchMode').onclick=switchRole;$('startHost').onclick=startHost;$('endHost').onclick=endHost;
 $('next').onclick=nextRoom;$('skip').onclick=nextRoom;
 
-$('extend').onclick=()=>{if(viewer&&viewer.connected&&viewerGate==='locked')send('host',{type:'extend'});};
-$('topup').onclick=()=>{if(viewer)send('host',{type:'topup'});};
-$('gift').onclick=()=>{if(viewer&&viewerGate!=='locked')send('host',{type:'gift'});};
+$('extend').onclick=()=>window.payMinute?.();
+$('topup').onclick=()=>window.openWallet?.();
+$('gift').onclick=()=>window.sendGift?.();
 $('join').onclick=()=>{if(viewer){send('host',{type:'cohostAsk'});setStatus('Permintaan dikirim. Tunggu persetujuan host.');}};
 $('approve').onclick=()=>{if(pendingJoin&&allowed(pendingJoin)){cohost=pendingJoin.id;send(cohost,{type:'cohostAccepted'});}pendingJoin=null;showHost();};
 $('reject').onclick=()=>{if(pendingJoin)send(pendingJoin.id,{type:'cohostRejected'});pendingJoin=null;showHost();};
-$('remote').onclick=()=>{$('remote').muted=viewerGate==='locked';$('remote').play().catch(()=>{});};
+$('remote').onclick=()=>{$('remote').muted=!['free','paid'].includes(viewerGate)||Date.now()-lastServer>=6000;$('remote').play().catch(()=>{});};
 let touchY=null;$('stage').addEventListener('touchstart',e=>{touchY=e.touches[0].clientY},{passive:true});
 $('stage').addEventListener('touchend',e=>{if(role==='viewer'&&touchY!==null&&touchY-e.changedTouches[0].clientY>70&&viewerGate!=='locked')nextRoom();touchY=null},{passive:true});
-let lastState=0;
-setInterval(()=>{
- const now=performance.now();
- if(role==='host'&&hosting){
-  for(const p of hostPeers.values()){
-   if(!p.account||!p.connected||p.kind==='locked'){p.lastTick=now;continue;}
-   const elapsed=Math.max(0,now-p.lastTick);p.lastTick=now;p.account.remaining=Math.max(0,p.account.remaining-elapsed);
-   if(!p.account.paid)p.account.free=p.account.remaining;
-   if(p.account.remaining===0)updateHostState(p);
-  }
-  if(now-lastState>=1000){lastState=now;for(const p of hostPeers.values())if(p.hello)copyState(p);}
+
+window.mediaStatus=()=>({viewerReady:!!viewer?.connected,hostReady:[...hostPeers.values()].filter(p=>p.connected&&p.hello).map(p=>p.id)});
+window.setProfile=p=>{serverProfile=p;viewerBalance=p.balance??viewerBalance;hostEarnings=p.earnings??hostEarnings;showViewer();showHost();};
+function applyViewState(state){
+ if(!state)return;
+ viewerGate=state.mode;viewerBalance=state.balance;viewerRemaining=state.remaining;
+ if(viewerGate==='locked'){stopMedia(guestStream);guestStream=null;attach($('local'),null);}
+ showViewer();
+}
+window.applyJoinState=state=>{lastServer=Date.now();applyViewState(state);};
+window.applyServerPoll=(data,peer,hostRoom)=>{
+ lastServer=Date.now();viewerBalance=data.balance;hostEarnings=data.earnings;
+ if(serverProfile)serverProfile.hostStatus=data.hostStatus;
+ for(const l of data.links||[]){
+  if(l.incoming){
+   const p=hostPeers.get(l.id);if(p){p.account=l.state;p.kind=l.state.mode;p.viewerName=l.name;p.accountId=l.viewer;if(p.hello)updateHostState(p);}
+  }else if(l.id===peer)applyViewState(l.state);
  }
-},250);
+ showViewer();showHost();window.renderChat?.(data.chat||[],data.links||[]);window.renderFollowNotice?.(data.rooms||[]);
+};
+setInterval(()=>{
+ if(Date.now()-lastServer>=6000){if(role==='host')for(const p of hostPeers.values()){setSending(p,false);closeCohost(p);}else if(viewer){viewerGate='connecting';showViewer();}}
+},500);
 setInterval(()=>{
  if(role==='viewer'){
   for(const [id,r] of rooms)if(Date.now()-r.seen>7500)rooms.delete(id);
