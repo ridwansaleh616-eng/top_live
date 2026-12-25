@@ -1,8 +1,8 @@
-name: Build TOP LIVE V0.8 Pilot Debug APK
+name: Build TOP LIVE V0.9 Pilot Debug APK
 on:
   workflow_dispatch:
   push:
-    branches: [v08-pilot]
+    branches: [v09-pilot]
     paths:
       - 'app/**'
       - 'auth-client/**'
@@ -48,11 +48,11 @@ jobs:
       - name: Verify signed APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/TOP_LIVE_V08_DEBUG.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs dist/TOP_LIVE_V08_DEBUG.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/TOP_LIVE_V09_DEBUG.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs dist/TOP_LIVE_V09_DEBUG.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: TOP_LIVE_V08_DEBUG_APK
-          path: dist/TOP_LIVE_V08_DEBUG.apk
+          name: TOP_LIVE_V09_DEBUG_APK
+          path: dist/TOP_LIVE_V09_DEBUG.apk
           if-no-files-found: error
           retention-days: 30

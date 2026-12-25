@@ -6,10 +6,6 @@ const hash=val=>createHash('sha256').update(val).digest();
 const authBase=process.env.NEON_AUTH_BASE_URL||'https://ep-old-shape-bic5gm1z.neonauth.c-5.ap-southeast-1.aws.neon.tech/neondb/auth';
 const issuer=new URL(authBase).origin;
 const jwksUrl=process.env.NEON_AUTH_JWKS_URL||authBase+'/.well-known/jwks.json';
-function validCode(req){
- const code=process.env.TEST_ACCESS_CODE||'',got=req.headers.get('x-test-code')||'';
- return code.length>=12&&got.length<=100&&timingSafeEqual(hash(code),hash(got));
-}
 let keys=[],keysUntil=0;
 async function keyFor(kid){
  if(Date.now()>keysUntil||keys.length===0){
@@ -67,10 +63,9 @@ export default {async fetch(req){
  if(req.method==='OPTIONS')return new Response(null,{status:204,headers:cors});
  if(req.method==='GET'&&path==='/health'){
   if(Date.now()-healthChecked>60000){try{const r=await sql("select (to_regclass('public.tl8_members') is not null and to_regclass('public.tl8_rooms') is not null) as ok");healthy=r[0]?.ok===true||r[0]?.ok==='t'||r[0]?.ok==='true';}catch{healthy=false;}healthChecked=Date.now();}
-  return reply({service:'TOP LIVE V0.8',ok:healthy,mode:'simulation',media:'P2P',maxViewers:4},healthy?200:503);
+  return reply({service:'TOP LIVE V0.9',ok:healthy,mode:'simulation',media:'P2P',maxViewers:4},healthy?200:503);
  }
  if(req.method!=='POST'||path!=='/')return reply({ok:false,error:'not found'},404);
- if(!validCode(req))return reply({ok:false,error:'Kode uji tidak valid'},403);
  const claim=await authenticate(req);if(!claim)return reply({ok:false,error:'Sesi login berakhir. Silakan masuk kembali.'},401);
  const length=Number(req.headers.get('content-length')||0);if(length>320000)return reply({ok:false,error:'too large'},413);
  try{
@@ -89,5 +84,5 @@ export default {async fetch(req){
   let result=rows?.[0]?.result;if(typeof result==='string')result=JSON.parse(result);
   if(result?.ok&&(op==='profile'||op==='poll'))result.rtc=rtcConfig(id);
   return reply(result||{ok:false,error:'Respons kosong'},result?.ok?200:409);
- }catch(e){console.error('TOP LIVE V0.8 request failed:',e.name||'Error');return reply({ok:false,error:'Server belum siap. Coba lagi.'},503);}
+ }catch(e){console.error('TOP LIVE V0.9 request failed:',e.name||'Error');return reply({ok:false,error:'Server belum siap. Coba lagi.'},503);}
 }};

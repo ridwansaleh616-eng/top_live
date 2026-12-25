@@ -7,6 +7,7 @@ let hostStream=null, guestStream=null, hostId=null, hostRate=1000, hostName='', 
 let hostPeers=new Map(), accounts=new Map(), pendingJoin=null, cohost=null;
 let viewerGate='connecting', viewerBalance=0, viewerRemaining=0;
 let serverProfile=null,lastServer=0,hostEarnings=0;
+let discoveryMode='latest',discoveryVersion=0,nearbyPoint=null,hostPoint=null,manualDiscovery=false;
 
 function send(peer,data){if(native)native.send(peer,JSON.stringify(data));}
 function setStatus(t){$(role==='host'?'hostStatus':'status').textContent=t;}
@@ -32,14 +33,14 @@ function showHost(){
  $('hostEarn').textContent=fmt(hostEarnings);$('appEarn').textContent='30%';
  $('hostLabel').textContent=hosting?'Siaran aktif':'Mulai live';
  $('startHost').disabled=hosting||serverProfile?.hostStatus!=='approved';$('hostApply').hidden=serverProfile?.hostStatus==='approved';$('hostApply').textContent=serverProfile?.hostStatus==='pending'?'Menunggu verifikasi admin':'Ajukan jadi host';$('hostApply').disabled=serverProfile?.hostStatus==='pending';$('endHost').disabled=!hosting;
- $('name').disabled=hosting;$('rate').disabled=hosting;
+ $('name').disabled=hosting;$('rate').disabled=hosting;$('hostLocate').disabled=hosting;$('hostClearLoc').disabled=hosting;
  $('cohostRequest').hidden=!pendingJoin;
 }
 function displayRooms(){
  const box=$('rooms');box.replaceChildren();
  if(role!=='viewer')return;
  for(const r of rooms.values()){
-  const b=document.createElement('button');b.textContent=(r.following?'★ ':'')+r.name+' · '+fmt(r.rate)+'/m · '+(r.viewers||0)+' penonton';b.onclick=()=>connectRoom(r);box.append(b);
+  const b=document.createElement('button');b.textContent=(r.following?'★ ':'')+r.name+' · '+fmt(r.rate)+'/m · '+(r.viewers||0)+' penonton'+(r.distance_km!=null?' · ± '+r.distance_km+' km':'')+(r.title?' • '+r.title:'');b.onclick=()=>connectRoom(r);box.append(b);
  }
 }
 function disconnectViewer(){
@@ -160,7 +161,7 @@ window.onNativeEvent=raw=>{
  let e;try{e=JSON.parse(raw)}catch(_){return;}
  if(e.type==='room'){
   const r=e.room;r.seen=Date.now();rooms.set(r.id,r);displayRooms();
-  if(role==='viewer'&&!viewer&&!connecting&&!selected&&Date.now()>retryAfter)connectRoom(r);
+  if(!manualDiscovery&&role==='viewer'&&!viewer&&!connecting&&!selected&&Date.now()>retryAfter)connectRoom(r);
  }
  if(e.type==='hostReady'&&role==='host'){
   hostId=e.id;hosting=true;$('hostAddress').textContent='Koneksi: '+(e.address||'Internet');$('liveBadge').hidden=false;setStatus('Siaran aktif. Penonton dapat menemukan room melalui internet.');showHost();
@@ -197,7 +198,7 @@ function endHost(){
 }
 function switchRole(){
  if(role==='viewer'){disconnectViewer();role='host';$('switchMode').textContent='Jadi penonton';$('viewerPanel').hidden=true;$('hostPanel').hidden=false;setEmpty(true,'Siap untuk live','Tekan Mulai siaran untuk mengaktifkan kamera dan mikrofon.');$('timer').textContent='';showHost();}
- else{endHost();role='viewer';$('switchMode').textContent='Jadi host';$('viewerPanel').hidden=false;$('hostPanel').hidden=true;selected=null;connectedRoom=null;retryAfter=0;setEmpty(true,'Mencari host live','Host dapat ditemukan dari jaringan internet berbeda.');showViewer();displayRooms();const r=[...rooms.values()][0];if(r)connectRoom(r);}
+ else{endHost();role='viewer';$('switchMode').textContent='Jadi host';$('viewerPanel').hidden=false;$('hostPanel').hidden=true;selected=null;connectedRoom=null;retryAfter=0;setEmpty(true,'Mencari host live','Host dapat ditemukan dari jaringan internet berbeda.');showViewer();displayRooms();const r=[...rooms.values()][0];if(r&&!manualDiscovery)connectRoom(r);}
 }
 $('switchMode').onclick=switchRole;$('startHost').onclick=startHost;$('endHost').onclick=endHost;
 $('next').onclick=nextRoom;$('skip').onclick=nextRoom;
@@ -212,6 +213,43 @@ $('remote').onclick=()=>{$('remote').muted=!['free','paid'].includes(viewerGate)
 let touchY=null;$('stage').addEventListener('touchstart',e=>{touchY=e.touches[0].clientY},{passive:true});
 $('stage').addEventListener('touchend',e=>{if(role==='viewer'&&touchY!==null&&touchY-e.changedTouches[0].clientY>70&&viewerGate!=='locked')nextRoom();touchY=null},{passive:true});
 
+window.discoveryStatus=()=>({filter:discoveryMode,version:discoveryVersion,...(discoveryMode==='nearby'&&nearbyPoint?{nearbyLat:nearbyPoint.lat,nearbyLon:nearbyPoint.lon,radius:Number($('nearbyRadius').value)}:{})});
+window.hostLocationStatus=()=>hostPoint?{shareLocation:true,latitude:hostPoint.lat,longitude:hostPoint.lon}:{shareLocation:false};
+window.applyRoomList=(list,ver)=>{
+ if(ver!==discoveryVersion)return;
+ rooms.clear();for(const r of list){rooms.set(r.id,{...r,seen:Date.now(),address:'Internet',port:0});}
+ displayRooms();
+ if(!manualDiscovery&&role==='viewer'&&!viewer&&!connecting&&!selected&&Date.now()>retryAfter&&rooms.size)connectRoom([...rooms.values()][0]);
+ if(role==='viewer'&&!viewer&&!connecting&&!rooms.size){const hint=discoveryMode==='nearby'?(nearbyPoint?'Belum ada host live di radius ini.':'Izin lokasi diperlukan untuk host sekitar.'):discoveryMode==='following'?'Host yang diikuti belum live.':'Belum ada host live.';setEmpty(true,'Tidak ada siaran',hint);}
+};
+function locate(success,failure){
+ if(!navigator.geolocation){failure('Lokasi tidak tersedia pada perangkat.');return;}
+ navigator.geolocation.getCurrentPosition(p=>{
+  const lat=Math.round(p.coords.latitude*20)/20,lon=Math.round(p.coords.longitude*20)/20;
+  if(!Number.isFinite(lat)||!Number.isFinite(lon)){failure('Lokasi tidak valid.');return;}success({lat,lon});
+ },()=>failure('Lokasi belum tersedia. Izinkan lokasi perkiraan atau pilih Terbaru.'),{enableHighAccuracy:false,timeout:15000,maximumAge:60000});
+}
+function refreshFilter(){
+ discoveryVersion++;rooms.clear();displayRooms();if(!viewer&&!connecting){selected=null;retryAfter=0;}
+ native.refreshDiscovery?.();
+}
+function setDiscovery(mode,manual=true){
+ discoveryMode=mode;manualDiscovery=manual;
+ const opts=[['filterNearby','nearby'],['filterFollowing','following'],['filterLatest','latest']];
+ for(const [id,value] of opts){$(id).classList.toggle('selected',mode===value);$(id).classList.toggle('secondary',mode!==value);$(id).setAttribute('aria-selected',String(mode===value));}
+ $('nearbyPrefs').hidden=mode!=='nearby';
+ $('discoveryHint').textContent=mode==='latest'?'Siaran yang baru dimulai.':mode==='following'?'Hanya host yang sudah Anda ikuti.':nearbyPoint?'Jarak perkiraan, bukan alamat pasti.':'Memerlukan izin lokasi perangkat.';
+ refreshFilter();
+}
+function locateNearby(){
+ $('nearbyLocate').disabled=true;$('discoveryHint').textContent='Mencari lokasi perkiraan…';
+ locate(p=>{nearbyPoint=p;$('nearbyLocate').disabled=false;if(discoveryMode==='nearby'){setDiscovery('nearby');}},msg=>{$('nearbyLocate').disabled=false;if(discoveryMode==='nearby')$('discoveryHint').textContent=msg;});
+}
+$('filterNearby').onclick=()=>{setDiscovery('nearby');if(!nearbyPoint)locateNearby();};
+$('filterFollowing').onclick=()=>setDiscovery('following');$('filterLatest').onclick=()=>setDiscovery('latest');
+$('nearbyRadius').onchange=refreshFilter;$('nearbyLocate').onclick=locateNearby;
+$('hostLocate').onclick=()=>{$('hostLocate').disabled=true;$('hostLocationStatus').textContent='Mencari lokasi perkiraan…';locate(p=>{hostPoint=p;$('hostLocate').disabled=hosting;$('hostClearLoc').hidden=false;$('hostLocationStatus').textContent='Lokasi perkiraan akan dibagikan saat live, hanya jarak yang tampil.';},msg=>{$('hostLocate').disabled=hosting;$('hostLocationStatus').textContent=msg;});};
+$('hostClearLoc').onclick=()=>{hostPoint=null;$('hostClearLoc').hidden=true;$('hostLocationStatus').textContent='Lokasi tidak dibagikan.';};
 window.mediaStatus=()=>({viewerReady:!!viewer?.connected,hostReady:[...hostPeers.values()].filter(p=>p.connected&&p.hello).map(p=>p.id)});
 window.setProfile=p=>{serverProfile=p;viewerBalance=p.balance??viewerBalance;hostEarnings=p.earnings??hostEarnings;showViewer();showHost();};
 function applyViewState(state){
@@ -238,9 +276,10 @@ setInterval(()=>{
  if(role==='viewer'){
   for(const [id,r] of rooms)if(Date.now()-r.seen>7500)rooms.delete(id);
   displayRooms();if(viewer)send('host',{type:'ping'});
-  else if(!connecting&&!selected&&Date.now()>retryAfter&&rooms.size)connectRoom([...rooms.values()][0]);
+  else if(!manualDiscovery&&!connecting&&!selected&&Date.now()>retryAfter&&rooms.size)connectRoom([...rooms.values()][0]);
  }
 },2500);
+window.clearDiscoveryLocation=()=>{nearbyPoint=null;hostPoint=null;$('hostClearLoc').hidden=true;$('hostLocationStatus').textContent='Lokasi tidak dibagikan.';setDiscovery('latest',false);};
 window.onBackground=()=>{if(role==='host')endHost();else{disconnectViewer();selected=null;connectedRoom=null;setEmpty(true,'Siaran dijeda','Kembali ke aplikasi untuk menemukan host.');}rooms.clear();native?.pause();};
 window.onForeground=()=>native?.resume();
 window.onHostFailure=()=>{stopMedia(hostStream);hostStream=null;hosting=false;resetVideos();setEmpty(true,'Gagal memulai live','Periksa koneksi internet dan coba lagi.');showHost();};

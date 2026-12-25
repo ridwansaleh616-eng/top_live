@@ -1,0 +1,24 @@
+const {JSDOM}=require('jsdom'),fs=require('fs'),assert=require('assert');
+const root='app/src/main/assets/',d=new JSDOM(fs.readFileSync(root+'index.html','utf8'),{url:'https://toplive.local',runScripts:'outside-only'}),w=d.window;
+const $=id=>w.document.getElementById(id), calls=[];
+let u=null,profile={id:'u',displayName:'UJI',rate:1000,bio:'',balance:10000,earnings:0,hostStatus:'none',ageOk:true};
+const result=data=>({data});
+w.TopLiveAuth={getSession:async()=>result(u?{user:u}:null),signIn:{email:async({email})=>{u={email};return result({user:u});}},token:async()=>result({token:'x.'+Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600})).toString('base64url')+'.x'}),signOut:async()=>{u=null;return result({success:true})}};
+w.fetch=async(url,opts)=>{const data=JSON.parse(opts.body);calls.push({op:data.op,input:data.input,headers:opts.headers});return {ok:true,status:200,json:async()=>data.op==='profile'?{ok:true,profile}:data.op==='poll'?{ok:true,balance:10000,earnings:0,hostStatus:'none',links:[],messages:[],chat:[],rooms:[]}:{ok:true}}};
+w.HTMLMediaElement.prototype.play=async()=>{};w.HTMLMediaElement.prototype.pause=()=>{};w.MediaStream=class {getTracks(){return []}};
+Object.defineProperty(w.navigator,'geolocation',{value:{getCurrentPosition:success=>success({coords:{latitude:-8.8404236,longitude:121.6528689}})}});
+w.eval(fs.readFileSync(root+'cloud.js','utf8')+'\n'+fs.readFileSync(root+'app.js','utf8')+'\n'+fs.readFileSync(root+'extras.js','utf8'));
+const wait=()=>new Promise(r=>setTimeout(r,150));
+(async()=>{
+ await wait();assert(!$('accessCode'));$('authEmail').value='uji@example.invalid';$('authPassword').value='TestPassword123';$('authForm').dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));await wait();
+ assert($('accessPanel').hidden);assert(calls.some(c=>c.op==='profile'));assert(calls.every(c=>!Object.keys(c.headers).some(h=>h.toLowerCase()==='x-test-code')));
+ $('filterNearby').click();await wait();const near=w.discoveryStatus();assert.equal(near.filter,'nearby');assert(Math.abs(near.nearbyLat-(-8.85))<1e-7);assert(Math.abs(near.nearbyLon-121.65)<1e-7);assert.equal(near.radius,50);
+ w.applyRoomList([{id:'near',name:'Host dekat',rate:1000,distance_km:5,viewers:1}],near.version);assert($('rooms').textContent.includes('5 km'));assert(!$('rooms').textContent.includes('121.65'));
+ $('filterFollowing').click();await wait();assert.equal(w.discoveryStatus().filter,'following');assert(!('nearbyLat' in w.discoveryStatus()));
+ w.applyRoomList([{id:'f',name:'Host diikuti',rate:1000,following:true}],w.discoveryStatus().version);assert($('rooms').textContent.includes('Host diikuti'));
+ $('filterLatest').click();assert.equal(w.discoveryStatus().filter,'latest');
+ $('hostLocate').click();assert.equal(w.hostLocationStatus().shareLocation,true);assert.equal(w.hostLocationStatus().latitude,-8.85);
+ $('hostClearLoc').click();assert.deepEqual(JSON.parse(JSON.stringify(w.hostLocationStatus())),{shareLocation:false});
+ console.log('PASS login without code, three categories, approximate location consent, private coordinates and clearing sharing');
+ d.window.close();
+})().catch(e=>{console.error(e);d.window.close();process.exit(1)});

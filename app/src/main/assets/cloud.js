@@ -3,9 +3,10 @@
 // Private Internet trial: only control-plane and SDP/ICE travel through Neon.
 // Per-device credentials and tester code are never embedded in this bundle.
 const API="https://br-wispy-grass-bijdsp0n-toplive8.compute.c-5.ap-southeast-1.aws.neon.tech/";
-const codeKey='tl08-test-access', loggedOutKey='tl08-logged-out';
+const loggedOutKey='tl08-logged-out';
+localStorage.removeItem('tl08-test-access');
 const auth=window.TopLiveAuth;
-let code=localStorage.getItem(codeKey)||'',profile=null,user=null,jwt=null,jwtUntil=0,registering=false,rtc=null,accountBusy=false,ready=false,paused=false,busy=false,timer=null,hostRoom=null,viewerPeer=null,hostPeers=new Set(),out=[],ack=0,epoch=0,lastOk=Date.now(),consecutiveErrors=0;
+let profile=null,user=null,jwt=null,jwtUntil=0,registering=false,rtc=null,accountBusy=false,ready=false,paused=false,busy=false,timer=null,hostRoom=null,viewerPeer=null,hostPeers=new Set(),out=[],ack=0,epoch=0,lastOk=Date.now(),consecutiveErrors=0;
 const $=id=>document.getElementById(id);
 const deliver=e=>window.onNativeEvent?.(JSON.stringify(e));
 const access=(show,message)=>{$('accessPanel').hidden=!show;$('accessMessage').textContent=message||'';};
@@ -22,7 +23,7 @@ async function api(op,input={},retry=true){
  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),18000);
  try{
   const t=await getJWT(!retry);
-  const res=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+t,'X-Test-Code':code},body:JSON.stringify({op,input}),signal:ctl.signal,cache:'no-store'});
+  const res=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+t},body:JSON.stringify({op,input}),signal:ctl.signal,cache:'no-store'});
   const data=await res.json();
   if(res.status===401&&retry){jwt=null;return api(op,input,false);}
   if(!res.ok||!data.ok){const error=new Error(data.error||'Server tidak merespons');error.status=res.status;throw error;}return data;
@@ -41,15 +42,15 @@ async function activate(){
  $('verifyPanel').hidden=true;applyProfile(r.profile);
  if(!r.profile.ageOk){access(false);$('agePanel').hidden=false;return;}
  $('agePanel').hidden=true;
- localStorage.setItem(codeKey,code);localStorage.removeItem(loggedOutKey);
+ localStorage.removeItem(loggedOutKey);
  ready=true;paused=false;lastOk=Date.now();consecutiveErrors=0;access(false);queuePoll();
 }
 async function submitAuth(event){
  event.preventDefault();if(accountBusy)return;
  if(!auth){access(true,'Komponen akun tidak tersedia.');return;}
- const entered=$('accessCode').value.trim().toUpperCase(),email=$('authEmail').value.trim(),password=$('authPassword').value,name=$('registerDisplay').value.trim();
- if(!entered||!email||password.length<8||(registering&&!name)){access(true,'Lengkapi data akun. Kata sandi minimal 8 karakter.');return;}
- code=entered;accountBusy=true;$('accessButton').disabled=true;$('authToggle').disabled=true;access(true,registering?'Mendaftarkan akun…':'Memeriksa akun…');
+ const email=$('authEmail').value.trim(),password=$('authPassword').value,name=$('registerDisplay').value.trim();
+ if(!email||password.length<8||(registering&&!name)){access(true,'Lengkapi data akun. Kata sandi minimal 8 karakter.');return;}
+ accountBusy=true;$('accessButton').disabled=true;$('authToggle').disabled=true;access(true,registering?'Mendaftarkan akun…':'Memeriksa akun…');
  try{
   if(registering)assertResult(await auth.signUp.email({email,password,name}));else assertResult(await auth.signIn.email({email,password}));
   $('authPassword').value='';await activate();
@@ -67,7 +68,8 @@ async function poll(){
  if(!ready||paused)return;if(busy){queuePoll(250);return;}busy=true;
  const myEpoch=epoch, batch=out.slice(0,30);
  try{
-  const data=await api('poll',{ack,messages:batch,...(window.mediaStatus?.()||{})});rtc=data.rtc||rtc;
+  const discovery=window.discoveryStatus?.()||{};
+  const data=await api('poll',{ack,messages:batch,...(window.mediaStatus?.()||{}),...discovery});rtc=data.rtc||rtc;
   lastOk=Date.now();consecutiveErrors=0;const sent=new Set(batch.map(m=>m.id));out=out.filter(m=>!sent.has(m.id));
   if(myEpoch!==epoch){return;}
   const current=new Set();
@@ -87,7 +89,7 @@ async function poll(){
    }
    ack=Math.max(ack,Number(m.seq));
   }
-  for(const room of data.rooms||[])deliver({type:'room',room:{...room,address:'Internet',port:0}});
+  window.applyRoomList?.(data.rooms||[],discovery.version);
  }catch(e){
   consecutiveErrors++;
   if(e.status===401||e.status===403){await resetLocal(false);$('profilePanel').hidden=true;access(true,e.message);}
@@ -103,19 +105,19 @@ async function stopRoom(){
  if(old)try{await api('stop');}catch(_){}
 }
 async function resetLocal(clear=true){
- paused=true;ready=false;clearTimeout(timer);$('agePanel').hidden=true;$('verifyPanel').hidden=true;$('resetPanel').hidden=true;window.closeExtras?.();disconnect();await stopRoom();if(clear){localStorage.removeItem(codeKey);code='';}
+ paused=true;ready=false;clearTimeout(timer);window.clearDiscoveryLocation?.();$('agePanel').hidden=true;$('verifyPanel').hidden=true;$('resetPanel').hidden=true;window.closeExtras?.();disconnect();await stopRoom();
  window.onBackground?.();
 }
 window.CloudLive={
  identity:()=>profile?.id||'unknown',
- api, rtc:()=>rtc, profile:()=>profile, room:()=>hostRoom, peer:()=>viewerPeer, refreshProfile:async()=>{const r=await api('profile');rtc=r.rtc||rtc;
+ api, refreshDiscovery:()=>queuePoll(), rtc:()=>rtc, profile:()=>profile, room:()=>hostRoom, peer:()=>viewerPeer, refreshProfile:async()=>{const r=await api('profile');rtc=r.rtc||rtc;
  if(r.emailVerificationRequired){access(false);$('verifyPanel').hidden=false;$('verifyEmailLabel').textContent=user.email||'';return;}
  $('verifyPanel').hidden=true;applyProfile(r.profile);return r.profile;},
 
  host:async(name,rate)=>{
   if(!ready){err('Masuk akun terlebih dahulu.');return;}
   disconnect();await stopRoom();const myEpoch=++epoch;
-  try{const r=await api('host',{name,rate,title:$('liveTitle').value.trim()||'Live TOP LIVE'});if(myEpoch!==epoch){await api('stop');return;}hostRoom=r.id;deliver({type:'hostReady',id:r.id,address:'Server internet TOP LIVE'});queuePoll();}
+  try{const r=await api('host',{name,rate,title:$('liveTitle').value.trim()||'Live TOP LIVE',...(window.hostLocationStatus?.()||{})});if(myEpoch!==epoch){await api('stop');return;}hostRoom=r.id;deliver({type:'hostReady',id:r.id,address:'Server internet TOP LIVE'});queuePoll();}
   catch(e){err('Gagal membuka room: '+e.message);window.onHostFailure?.();}
  },
  connectRoom:async(room)=>{
@@ -172,8 +174,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
   try{await resetLocal(false);assertResult(await auth.signOut());}catch{}
   finally{user=null;profile=null;jwt=null;ack=0;out=[];$('profilePanel').hidden=true;$('authEmail').value='';$('authPassword').value='';access(true,'Anda sudah keluar. Masuk untuk melanjutkan.');accountBusy=false;$('logout').disabled=false;}
  };
- $('accessCode').value=code;
- if(auth&&code&&!localStorage.getItem(loggedOutKey)){
+ if(auth&&!localStorage.getItem(loggedOutKey)){
   accountBusy=true;$('accessButton').disabled=true;$('authToggle').disabled=true;access(true,'Memulihkan sesi akun…');
   try{await activate();}catch(e){access(true,e.message||'Masuk untuk melanjutkan.');}
   finally{accountBusy=false;$('accessButton').disabled=false;$('authToggle').disabled=false;}

@@ -17,7 +17,9 @@ public class MainActivity extends Activity {
     static final String ORIGIN="https://toplive.local";
     private WebView web;
     private PermissionRequest pending;
-    private static final int MEDIA_CODE=51;
+    private static final int MEDIA_CODE=51, LOCATION_CODE=52;
+    private GeolocationPermissions.Callback geoCallback;
+    private String geoOrigin;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -36,6 +38,7 @@ public class MainActivity extends Activity {
         }
         WebSettings settings=web.getSettings();
         settings.setJavaScriptEnabled(true);
+        settings.setGeolocationEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -66,6 +69,14 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient(){
+            @Override public void onGeolocationPermissionsShowPrompt(String origin,GeolocationPermissions.Callback callback){
+                runOnUiThread(()->{
+                    if(!trusted(Uri.parse(origin))||geoCallback!=null){callback.invoke(origin,false,false);return;}
+                    if(checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED){callback.invoke(origin,true,false);return;}
+                    geoOrigin=origin;geoCallback=callback;requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION},LOCATION_CODE);
+                });
+            }
+            @Override public void onGeolocationPermissionsHidePrompt(){runOnUiThread(()->{geoCallback=null;geoOrigin=null;});}
             @Override public void onPermissionRequest(PermissionRequest req){
                 runOnUiThread(()->{
                     if(!trusted(req.getOrigin())||pending!=null){req.deny();return;}
@@ -88,6 +99,7 @@ public class MainActivity extends Activity {
     private boolean trusted(Uri u){return u!=null&&"https".equals(u.getScheme())&&"toplive.local".equals(u.getHost())&&(u.getPort()==-1||u.getPort()==443);}
     @Override public void onRequestPermissionsResult(int code,String[] p,int[] res){
         super.onRequestPermissionsResult(code,p,res);
+        if(code==LOCATION_CODE&&geoCallback!=null){GeolocationPermissions.Callback cb=geoCallback;String o=geoOrigin;geoCallback=null;geoOrigin=null;cb.invoke(o,res.length>0&&res[0]==PackageManager.PERMISSION_GRANTED,false);return;}
         if(code==MEDIA_CODE&&pending!=null){
             PermissionRequest req=pending;pending=null;
             boolean ok=res.length>0;for(int x:res)ok&=x==PackageManager.PERMISSION_GRANTED;
